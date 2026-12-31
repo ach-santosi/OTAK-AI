@@ -17,4 +17,4 @@
 ## 4. Ringkasan Kesehatan Memori
 - **Keputusan:** 0 `CONFIRMED` | 0 `REJECTED` | 0 `SUPERSEDED`
 - **Fakta & Karantina (Anti-MIST):** 0 `verified` | 0 `hypothesis` | 0 `refuted`
-- **Track:** 1 total (0 `ESCALATION_REQUIRED`) | **Indeks Lengkap:** `.ai/memory/index.json`
+- **Track:** 1 total (0 `ESCALATION_REQUIRED`) | **Indeks:** `.ai/memory/index.json` & `.ai/memory/search/`

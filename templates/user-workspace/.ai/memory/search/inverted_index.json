@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "doc_count": 1,
+  "avg_doc_len": 24.0,
+  "doc_lengths": {
+    "CON-001": 24
+  },
+  "df": {
+    "api": 1,
+    "con-001": 1,
+    "dilarang": 1,
+    "global": 1,
+    "key": 1,
+    "kredensial": 1,
+    "mentah": 1,
+    "menyimpan": 1,
+    "repositori": 1,
+    "secret": 1,
+    "token": 1
+  },
+  "postings": {
+    "api": {
+      "CON-001": 2
+    },
+    "con-001": {
+      "CON-001": 4
+    },
+    "dilarang": {
+      "CON-001": 2
+    },
+    "global": {
+      "CON-001": 2
+    },
+    "key": {
+      "CON-001": 2
+    },
+    "kredensial": {
+      "CON-001": 2
+    },
+    "mentah": {
+      "CON-001": 2
+    },
+    "menyimpan": {
+      "CON-001": 2
+    },
+    "repositori": {
+      "CON-001": 2
+    },
+    "secret": {
+      "CON-001": 2
+    },
+    "token": {
+      "CON-001": 2
+    }
+  },
+  "tags_index": {}
+}

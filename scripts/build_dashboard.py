@@ -12,6 +12,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from memory_search import SEARCH_ARTIFACTS, SEARCH_DIR_REL, build_search_artifacts
+
 MAX_DASHBOARD_LINES = 100
 
 
@@ -343,7 +345,8 @@ def render_dashboard(
         ),
         (
             f"- **Track:** {summary['tracks_total']} total "
-            f"({summary['tracks_escalated']} `ESCALATION_REQUIRED`) | **Indeks Lengkap:** `.ai/memory/index.json`"
+            f"({summary['tracks_escalated']} `ESCALATION_REQUIRED`) | "
+            "**Indeks:** `.ai/memory/index.json` & `.ai/memory/search/`"
         ),
     ]
 
@@ -376,6 +379,32 @@ def render_dashboard(
 
     all_lines = header_lines + constraint_lines + track_lines + rejected_lines + footer_lines
     return "\n".join(all_lines) + "\n"
+
+
+def render_search_artifacts(
+    workspace: Path,
+    reference_date: date | None = None,
+    state_override: dict[str, Any] | None = None,
+    archive_overrides: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Render deterministic JSON text for all static search index artifacts under .ai/memory/search/."""
+    state = _load_workspace_state(workspace, state_override)
+    latest_date = _find_latest_memory_date(
+        state["constraints"], state["decisions"], state["facts"], state["tracks"]
+    )
+    eff_ref_date = reference_date or _parse_iso_date(latest_date)
+    artifacts = build_search_artifacts(
+        workspace=workspace,
+        constraints=state["constraints"],
+        decisions=state["decisions"],
+        facts=state["facts"],
+        reference_date=eff_ref_date,
+        archive_overrides=archive_overrides,
+    )
+    return {
+        f"{SEARCH_DIR_REL}/{name}": json.dumps(artifacts[name], indent=2, ensure_ascii=False) + "\n"
+        for name in SEARCH_ARTIFACTS
+    }
 
 
 def render_workspace_artifacts(
@@ -414,6 +443,7 @@ def sync_dashboard(
     if not ok_render:
         return False, render_msgs
 
+    search_files = render_search_artifacts(workspace, reference_date=reference_date)
     line_count = len(dashboard_text.splitlines())
     dashboard_path = workspace / "DASHBOARD.md"
     index_path = workspace / ".ai" / "memory" / "index.json"
@@ -427,17 +457,30 @@ def sync_dashboard(
         if not index_path.is_file() or index_path.read_text(encoding="utf-8") != index_text:
             messages.append(".ai/memory/index.json is missing or out of sync. Run scripts/build_dashboard.py.")
             ok = False
+        for rel_path, expected_text in search_files.items():
+            target = workspace / rel_path
+            if not target.is_file() or target.read_text(encoding="utf-8") != expected_text:
+                messages.append(f"{rel_path} is missing or out of sync. Run scripts/build_dashboard.py.")
+                ok = False
         if ok:
-            messages.append(f"OK: DASHBOARD.md ({line_count}/{MAX_DASHBOARD_LINES} lines) & index.json are in sync.")
+            messages.append(
+                f"OK: DASHBOARD.md ({line_count}/{MAX_DASHBOARD_LINES} lines), index.json, "
+                "and .ai/memory/search/ are in sync."
+            )
         return ok, messages
 
     atomic_write_text(index_path, index_text)
+    for rel_path, content in search_files.items():
+        atomic_write_text(workspace / rel_path, content)
     atomic_write_text(dashboard_path, dashboard_text)
-    return True, [f"BUILT: DASHBOARD.md ({line_count}/{MAX_DASHBOARD_LINES} lines) & .ai/memory/index.json."]
+    return True, [
+        f"BUILT: DASHBOARD.md ({line_count}/{MAX_DASHBOARD_LINES} lines), "
+        ".ai/memory/index.json, & .ai/memory/search/."
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build OTAK-AI workspace DASHBOARD.md and index.json")
+    parser = argparse.ArgumentParser(description="Build OTAK-AI workspace DASHBOARD.md, index.json, and search index")
     parser.add_argument("--workspace", type=Path, required=True, help="Path to user repo-proyek root")
     parser.add_argument("--check", action="store_true", help="Verify generated files are up to date without writing")
     parser.add_argument("--as-of", type=str, default=None, help="Optional YYYY-MM-DD reference date for TTL checks")

@@ -15,6 +15,7 @@ from validate_workspace import validate_workspace
 MAX_AGENTS_BYTES = 24000
 MAX_BOOTSTRAP_CHARS = 1800
 MAX_SKILL_LINES = 150
+MAX_PLAYBOOK_LINES = 220
 
 REQUIRED_SKILL_HEADINGS = (
     "## 1. Peran & Cakupan",
@@ -22,6 +23,14 @@ REQUIRED_SKILL_HEADINGS = (
     "## 3. Gerbang Anti-Sycophancy & Anti-Putar",
     "## 4. Aturan Komposisi & Resolusi Konflik",
     "## 5. Format Output & Delta Memori",
+)
+
+REQUIRED_PLAYBOOK_HEADINGS = (
+    "## 1. Pemicu & Standar Bukti Minimum",
+    "## 2. Alur Diagnostik Senior (Langkah demi Langkah)",
+    "## 3. Daftar Failure Modes & Anti-Patterns Nyata",
+    "## 4. Rubric Pass/Fail Terukur",
+    "## 5. Verifier Eksternal (L3) & Fallback Mobile",
 )
 
 REQUIRED_SCHEMAS = (
@@ -107,6 +116,8 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
                     errors.append("Duplicate skill IDs found in registry/skills.json.")
                 skill_map = {s["id"]: s for s in skills if isinstance(s, dict) and "id" in s}
                 registered_files: set[Path] = set()
+                registered_playbooks: set[Path] = set()
+                seen_playbook_ids: set[str] = set()
 
                 for sid, skill in skill_map.items():
                     for field in ("name", "file", "summary", "triggers", "default_tier", "composable_with", "conflicts_with"):
@@ -169,6 +180,60 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
                                         f"Skill file '{skill['file']}' missing required section '{heading}'."
                                     )
 
+                    # Validate optional L2 specialist playbooks & L3 verifiers
+                    playbooks = skill.get("playbooks", [])
+                    if playbooks is not None:
+                        if not isinstance(playbooks, list):
+                            errors.append(f"Skill '{sid}': playbooks must be a list.")
+                        else:
+                            for pb in playbooks:
+                                if not isinstance(pb, dict):
+                                    errors.append(f"Skill '{sid}': playbook entry must be an object.")
+                                    continue
+                                for pfield in ("id", "file", "summary", "triggers"):
+                                    if pfield not in pb:
+                                        errors.append(f"Skill '{sid}' playbook missing required field '{pfield}'.")
+                                pid = pb.get("id")
+                                if isinstance(pid, str):
+                                    if pid in seen_playbook_ids:
+                                        errors.append(f"Duplicate playbook ID '{pid}' in registry/skills.json.")
+                                    seen_playbook_ids.add(pid)
+                                pfile = pb.get("file")
+                                if isinstance(pfile, str):
+                                    registered_playbooks.add(Path(pfile))
+                                    if require_skill_files:
+                                        pb_path = root / pfile
+                                        if not pb_path.is_file():
+                                            errors.append(f"Missing playbook file for '{pid}': {pfile}")
+                                        else:
+                                            pb_text = pb_path.read_text(encoding="utf-8")
+                                            pb_lines = len(pb_text.splitlines())
+                                            if pb_lines > MAX_PLAYBOOK_LINES:
+                                                errors.append(
+                                                    f"Playbook file '{pfile}' has {pb_lines} lines (limit: {MAX_PLAYBOOK_LINES})."
+                                                )
+                                            if f"**Playbook ID:** `{pid}`" not in pb_text:
+                                                errors.append(
+                                                    f"Playbook file '{pfile}' missing metadata tag: **Playbook ID:** `{pid}`"
+                                                )
+                                            if f"**Parent Skill:** `{sid}`" not in pb_text:
+                                                errors.append(
+                                                    f"Playbook file '{pfile}' missing metadata tag: **Parent Skill:** `{sid}`"
+                                                )
+                                            for heading in REQUIRED_PLAYBOOK_HEADINGS:
+                                                if heading not in pb_text:
+                                                    errors.append(
+                                                        f"Playbook file '{pfile}' missing required section '{heading}'."
+                                                    )
+                                verifier_rel = pb.get("verifier")
+                                if verifier_rel is not None:
+                                    if not isinstance(verifier_rel, str) or not verifier_rel.startswith("scripts/verifiers/"):
+                                        errors.append(
+                                            f"Playbook '{pid}': verifier must be under scripts/verifiers/ (got {verifier_rel!r})."
+                                        )
+                                    elif require_skill_files and not (root / verifier_rel).is_file():
+                                        errors.append(f"Playbook '{pid}': missing L3 verifier script '{verifier_rel}'.")
+
                 if require_skill_files:
                     skills_dir = root / "skills"
                     if skills_dir.is_dir():
@@ -176,6 +241,10 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
                             rel_skill = md_file.relative_to(root)
                             if rel_skill not in registered_files:
                                 errors.append(f"Unregistered skill file found: {rel_skill}")
+                        for pb_file in sorted(skills_dir.glob("*/playbooks/*.md")):
+                            rel_pb = pb_file.relative_to(root)
+                            if rel_pb not in registered_playbooks:
+                                errors.append(f"Unregistered playbook file found: {rel_pb}")
 
     # 5. JSON Schemas presence & valid JSON
     schemas_dir = root / "registry" / "schemas"
@@ -256,6 +325,7 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
         "suites/anti-loop.yaml",
         "suites/compaction.yaml",
         "suites/routing.yaml",
+        "suites/specialist-depth.yaml",
     )
     for rel_eval in required_evals:
         epath = evals_dir / rel_eval

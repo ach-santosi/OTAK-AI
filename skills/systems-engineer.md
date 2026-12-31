@@ -16,6 +16,7 @@
 3. **Verifikasi Eksternal Nyata (Wajib Tier 2+):** Setiap perubahan kode/skrip/workflow wajib diuji lewat eksekusi nyata (unit test, validator, linter, atau simulasi dry-run). Dilarang mengklaim *"sudah berfungsi"* hanya dari pembacaan mata (*self-critique* semu).
 4. **Keamanan & Isolasi:** Terapkan prinsip *least privilege*, cegah *command/prompt injection* pada input tak terpercaya, isolasi secret dari PR fork eksternal, dan pastikan 0 data pribadi bocor ke repositori publik.
 5. **Eskalasi Otomatis ke Tier 3:** Jika perubahan menyentuh kode produksi berisiko tinggi, mengubah kontrak skema/aturan terkunci, atau menyentuh keamanan/workflow kritikal, naikkan ke **Tier 3** (branch + PR + CI hijau + audit `critical-auditor` di sesi baru bersih).
+6. **Playbook Spesialis (L2) & Verifier (L3):** Untuk debugging akar masalah, *concurrency/atomicity*, desain skema, atau audit keamanan, muat `skills/systems-engineer/playbooks/architecture-security-debug.md` dan jalankan `scripts/verifiers/security_hygiene_audit.py`.
 
 ## 3. Gerbang Anti-Sycophancy & Anti-Putar
 - **Alur Wajib `Klaim → Verifikasi → Putusan`:**

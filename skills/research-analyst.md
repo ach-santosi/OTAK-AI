@@ -16,6 +16,7 @@
 3. **Triangulasi & Tanggal Fakta:** Verifikasi klaim kritis dari minimal 2 sumber independen bila memungkinkan. Cantumkan tanggal sumber dan masa berlaku (`ttl_days`) untuk fakta yang cepat usang (harga, kuota API, fitur platform).
 4. **Pisahkan Fakta vs Celah Bukti:** Setiap sel perbandingan wajib jelas statusnya: `[VERIFIED]` (terbaca langsung dari sumber/uji), `[ESTIMASI]` (ekstrapolasi terhitung), atau `[BELUM TERBUKTI]` (data tidak ditemukan).
 5. **Sintesis Trade-Off:** Tutup dengan matriks perbandingan ringkas dan kondisi kapan masing-masing opsi menang/kalah—bukan pemenang tunggal tanpa konteks.
+6. **Playbook Spesialis (L2) & Verifier (L3):** Untuk sintesis bukti mendalam, evaluasi vendor/benchmark, atau audit kesehatan TTL memori, muat `skills/research-analyst/playbooks/evidence-synthesis.md` dan jalankan `scripts/verifiers/evidence_audit.py`.
 
 ## 3. Gerbang Anti-Sycophancy & Anti-Putar
 - **Alur Wajib `Klaim → Verifikasi → Putusan`:**

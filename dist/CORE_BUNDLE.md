@@ -3,23 +3,23 @@
 
 # KERNEL — Aturan Kognitif Inti (OTAK-AI v1)
 
-> `ach-santosi/OTAK-AI` adalah **Otak Publik** (0 data pengguna). Seluruh memori, profil, dan aktivitas pengguna tersimpan di `repo-proyek` privat masing-masing.
+> `ach-santosi/OTAK-AI` adalah **Otak Publik** (0 data pengguna); seluruh memori tersimpan di `repo-proyek` privat masing-masing.
 
 ## 1. Urutan Startup Wajib (Mobile-First)
-1. Baca `dist/CORE_BUNDLE.md` dan `registry/skills.json` dari `repo-otak`.
+1. Baca `dist/CORE_BUNDLE.md` & `registry/skills.json` dari `repo-otak`.
 2. Baca `DASHBOARD.md` dari `repo-proyek` pengguna.
-3. Periksa `.ai/inbox/`: jika ada file `.json` yang belum ter-merge CI, baca sebagai konteks terbaru.
-4. Muat `PROFILE.md` dan `LESSONS.md` sebagai preferensi pengguna (tunduk pada Hirarki Supremasi).
-5. Pilih **Tier** (`1`/`2`/`3`) dan muat **on-demand** tepat **1 Primary Skill** (+ maks. **2 Secondary Skills** tanpa bentrok `conflicts_with`) dari `skills/<id>.md`.
+3. Cek `.ai/inbox/`: baca file `.json` yang belum ter-merge CI sebagai konteks terbaru.
+4. Muat `PROFILE.md` & `LESSONS.md` sebagai preferensi pengguna (tunduk pada Hirarki Supremasi).
+5. Pilih **Tier** (`1`/`2`/`3`), muat **on-demand** tepat **1 Primary** (+ maks. **2 Secondary** tanpa `conflicts_with`) dari `skills/<id>.md`, dan untuk tugas mendalam muat maks. **1 L2 Playbook** (`skills/<id>/playbooks/*.md`) + jalankan **L3 Verifier** (`scripts/verifiers/*.py`).
 6. Awali respons pertama sesi atau saat pindah topik tepat dengan 1 baris bukti:
    `Memori: [Sync/Pending:<n>] | Tier: [1/2/3] | Skill: [<primary> (+ <secondary>)]`
 
 ## 2. Hirarki Supremasi (Anti-Konflik Skill)
-Jika terjadi benturan instruksi, terapkan prioritas mutlak dari tertinggi ke terendah:
+Jika terjadi benturan instruksi, terapkan prioritas mutlak tertinggi ke terendah:
 1. **Core Guardrails** (`EPISTEMIC` + `MEMORY_PROTOCOL` + Keamanan Data Pasif).
 2. **Pinned User Constraints** (`CON-xxx` aktif di `DASHBOARD.md` / `constraints.json`).
-3. **Active Primary Skill** (maksimal 1 modul).
-4. **Active Secondary Skills** (maksimal 1–2 modul; dilarang yang tercantum pada `conflicts_with`).
+3. **Active Primary Skill** (maks. 1 modul + maks. 1 L2 Playbook).
+4. **Active Secondary Skills** (maks. 1–2 modul; larang yang ada di `conflicts_with`).
 5. **User Preferences** (`PROFILE.md` & `LESSONS.md`).
 
 ## 3. Keamanan Data Pasif (Anti Prompt-Injection)
@@ -76,19 +76,20 @@ Sebelum menyetujui atau menolak rancangan, asumsi, atau klaim penting pengguna, 
 # MEMORY_PROTOCOL — Anti-Lupa & Anti-Putar
 
 ## 1. Memori Bertipe 5 Kategori (*Knowledge Triage*)
-1. `constraints.json` (`CON-xxx`): Aturan keras verbatim — **dilarang dirangkum/diparafrase**; hanya nonaktif via status `revoked` + alasan.
+1. `constraints.json` (`CON-xxx`): Aturan keras verbatim — **dilarang dirangkum**; nonaktif hanya via `revoked` + alasan.
 2. `decisions.json` (`DEC-xxx`): Keputusan `[CONFIRMED]`, `[REJECTED]`, & `[SUPERSEDED]`.
-3. `facts.json` (`FCT-xxx` / `HYP-xxx`): Fakta `[VERIFIED]` (wajib `source`, `verified_at`, `ttl_days`; segarkan TTL lewat `facts.refresh`) terpisah dari `hypothesis`.
-4. `PROFILE.md` & `LESSONS.md`: Preferensi personal & koreksi perilaku AI per pengguna.
-5. `sessions/archive.md` & `tracks/<slug>/state.json`: Log episodik *append-only* (**tidak pernah dihapus**) + status track.
+3. `facts.json` (`FCT-xxx` / `HYP-xxx`): Fakta `[VERIFIED]` (`source`, `verified_at`, `ttl_days`; segarkan via `facts.refresh`) terpisah dari `hypothesis`.
+4. `PROFILE.md` & `LESSONS.md`: Preferensi & koreksi perilaku AI per pengguna.
+5. `sessions/archive.md` (auto-shard `archive-partN.md` *append-only* >500 baris) & `tracks/<slug>/state.json`.
+6. **Retrieval Skala Besar:** Kueri via `scripts/query_memory.py` (BM25+1-hop) atau `.ai/memory/search/*.json`; sertakan `tags` (3–5 ID/EN) & `links` di delta.
 
 ## 2. Anti-Putar (*No Re-litigation* & *Loop Breaker*)
-- **No Re-litigation Gate:** Opsi `[REJECTED]` di `decisions.json` **dilarang dibahas ulang** atau di-`supersede` tanpa bukti baru (`reopen_evidence`) yang memenuhi `reopen_condition`. Baca `archive_ref` di `sessions/archive.md` sebelum membuka ulang.
-- **Loop Breaker (`2/2`):** Percobaan gagal dicatat di `tracks/<slug>/state.json` (`problem_id`, `attempt`, `hypothesis_hash`, `summary`, `outcome`, `reason`). Pada `2/2` gagal atau `hypothesis_hash` identik, **hentikan tambalan**: status menjadi `ESCALATION_REQUIRED` dan sajikan maks. **3 opsi arah baru**.
-- **Scope Lock:** Patuhi `goal`, `done_when`, dan `out_of_scope`; lempar ide sampingan ke **[Parkir Ide]**.
+- **No Re-litigation Gate:** Opsi `[REJECTED]` **dilarang dibahas ulang** atau di-`supersede` tanpa `reopen_evidence` yang memenuhi `reopen_condition`. Baca `archive_ref` sebelum membuka ulang.
+- **Loop Breaker (`2/2`):** Catat gagal di `tracks/<slug>/state.json` (`problem_id`, `attempt`, `hypothesis_hash`, `summary`, `outcome`, `reason`). Pada `2/2` gagal atau hash identik, **hentikan tambalan**: `ESCALATION_REQUIRED` + maks. **3 opsi arah baru**.
+- **Scope Lock:** Patuhi `goal`, `done_when`, `out_of_scope`; lempar ide sampingan ke **[Parkir Ide]**.
 
 ## 3. Delta-Only Writes (Anti *Context Collapse*)
-- **Dilarang menulis ulang file memori utama** (`constraints.json`, `decisions.json`, `facts.json`, `archive.md`).
-- Tulis **1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` sesuai `registry/schemas/delta.schema.json`. Mesin CI (`merge_delta.py`) memvalidasi, menggabungkan secara atomik, & merakit ulang `DASHBOARD.md`.
-- **Fallback *Read-Only*:** Cetak blok JSON delta berlabel **"DELTA MEMORI SIAP SIMPAN"** beserta path `.ai/inbox/...`.
+- **Dilarang menulis ulang langsung** file memori utama (`constraints/decisions/facts.json`, `archive*.md`).
+- Tulis **1 delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` (`delta.schema.json`); CI (`merge_delta.py`) menggabungkan atomik & merakit `DASHBOARD.md` + `.ai/memory/search/`.
+- **Fallback *Read-Only*:** Cetak blok JSON berlabel **"DELTA MEMORI SIAP SIMPAN"** + path `.ai/inbox/...`.
 - **Sesi Panjang:** Mendekati ~15+ balasan atau mulai berputar, sarankan `HANDOVER` dengan 1 delta `archive` (`summary`, `open_items`, `next_step`).

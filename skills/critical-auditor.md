@@ -24,6 +24,7 @@
 5. **Putusan Biner Wajib:**
    - **`LOLOS`:** Syarat mutlak `KRITIS = 0` dan seluruh klaim verifikasi terbukti nyata.
    - **`PERLU REVISI`:** Jika `KRITIS >= 1` atau bukti wajib tidak tersedia; wajib sertakan daftar perbaikan spesifik.
+6. **Playbook Spesialis (L2) & Verifier (L3):** Untuk audit PR kritikal atau *pre-release gate*, muat `skills/critical-auditor/playbooks/tier3-adversarial-audit.md` dan jalankan `scripts/verifiers/security_hygiene_audit.py`.
 
 ## 3. Gerbang Anti-Sycophancy & Anti-Putar
 - **Larangan Ganda:** Dilarang memberi `LOLOS` demi sopan/cepat, **dan** dilarang memberi `PERLU REVISI` tanpa bukti spesifik (*No Unfounded Refusal*). Jika sebuah poin hanya selera gaya, klasifikasikan `RINGAN`—bukan `KRITIS`.

@@ -26,6 +26,10 @@ RE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 RE_PROB_ID = re.compile(r"^PROB-[0-9]{2,}$")
 RE_DELTA_ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9-]+-[a-z0-9]{4,}$")
 RE_SESSION_ID = re.compile(r"^S[0-9]{2,}$")
+RE_LINK_ID = re.compile(r"^((CON|DEC|FCT|HYP)-[0-9]{3,}|S[0-9]{2,})$")
+
+MAX_TAGS_PER_ITEM = 12
+MAX_LINKS_PER_ITEM = 16
 
 FORBIDDEN_VERIFIED_SOURCES = {"user_opinion", "user_unverified_claim", "assumption", ""}
 
@@ -74,6 +78,10 @@ REQUIRED_WORKSPACE_FILES = (
     ".ai/memory/decisions.json",
     ".ai/memory/facts.json",
     ".ai/memory/index.json",
+    ".ai/memory/search/catalog.json",
+    ".ai/memory/search/inverted_index.json",
+    ".ai/memory/search/graph.json",
+    ".ai/memory/search/archive_index.json",
     ".ai/sessions/archive.md",
     ".github/workflows/brain-sync.yml",
 )
@@ -103,6 +111,47 @@ def _check_allowed_keys(obj: dict[str, Any], allowed: set[str], required: set[st
         errors.append(f"{label}: missing required keys {missing}.")
     if extra:
         errors.append(f"{label}: unexpected keys {extra}.")
+    return errors
+
+
+def _validate_tags_and_links(obj: dict[str, Any], label: str) -> list[str]:
+    errors: list[str] = []
+    if "tags" in obj:
+        tags = obj["tags"]
+        if not isinstance(tags, list) or len(tags) > MAX_TAGS_PER_ITEM:
+            errors.append(f"{label}: tags must be a list of <= {MAX_TAGS_PER_ITEM} strings.")
+        else:
+            seen_tags: set[str] = set()
+            for t in tags:
+                if (
+                    not isinstance(t, str)
+                    or len(t) > 40
+                    or len(t.strip()) < 2
+                    or "\n" in t
+                    or "\r" in t
+                    or "`" in t
+                ):
+                    errors.append(
+                        f"{label}: each tag must be a single-line string without backticks (2..40 chars), got {t!r}."
+                    )
+                else:
+                    norm = " ".join(t.strip().lower().split())
+                    if norm in seen_tags:
+                        errors.append(f"{label}: duplicate tag '{t}'.")
+                    seen_tags.add(norm)
+    if "links" in obj:
+        links = obj["links"]
+        if not isinstance(links, list) or len(links) > MAX_LINKS_PER_ITEM:
+            errors.append(f"{label}: links must be a list of <= {MAX_LINKS_PER_ITEM} entity IDs.")
+        else:
+            seen_links: set[str] = set()
+            for lk in links:
+                if not isinstance(lk, str) or not RE_LINK_ID.match(lk):
+                    errors.append(f"{label}: invalid link id '{lk}' (expected CON/DEC/FCT/HYP-xxx or Sxx).")
+                elif lk in seen_links:
+                    errors.append(f"{label}: duplicate link id '{lk}'.")
+                else:
+                    seen_links.add(lk)
     return errors
 
 
@@ -154,7 +203,18 @@ def validate_constraints(data: Any) -> list[str]:
         return errors + ["constraints.json: items must be a list."]
 
     seen_ids: set[str] = set()
-    allowed = {"id", "scope", "rule", "status", "immutable_verbatim", "created_at", "revoked_at", "revoked_reason"}
+    allowed = {
+        "id",
+        "scope",
+        "rule",
+        "status",
+        "immutable_verbatim",
+        "created_at",
+        "revoked_at",
+        "revoked_reason",
+        "tags",
+        "links",
+    }
     required = {"id", "scope", "rule", "status", "immutable_verbatim", "created_at"}
     for idx, item in enumerate(data["items"]):
         label = f"constraints.json[{idx}]"
@@ -162,6 +222,7 @@ def validate_constraints(data: Any) -> list[str]:
             errors.append(f"{label}: must be an object.")
             continue
         errors.extend(_check_allowed_keys(item, allowed, required, label))
+        errors.extend(_validate_tags_and_links(item, label))
         cid = item.get("id")
         if not isinstance(cid, str) or not RE_CON_ID.match(cid):
             errors.append(f"{label}: invalid id '{cid}' (expected CON-xxx).")
@@ -212,6 +273,8 @@ def validate_decisions(data: Any) -> list[str]:
         "superseded_by",
         "archive_ref",
         "decided_at",
+        "tags",
+        "links",
     }
     required = {"id", "track", "status", "topic", "reason", "evidence", "archive_ref", "decided_at"}
     for idx, item in enumerate(data["items"]):
@@ -220,6 +283,7 @@ def validate_decisions(data: Any) -> list[str]:
             errors.append(f"{label}: must be an object.")
             continue
         errors.extend(_check_allowed_keys(item, allowed, required, label))
+        errors.extend(_validate_tags_and_links(item, label))
         did = item.get("id")
         if not isinstance(did, str) or not RE_DEC_ID.match(did):
             errors.append(f"{label}: invalid id '{did}' (expected DEC-xxx).")
@@ -295,6 +359,8 @@ def validate_facts(data: Any) -> list[str]:
         "ttl_days",
         "needs_verification",
         "refuted_reason",
+        "tags",
+        "links",
     }
     required = {"id", "track", "epistemic_status", "claim", "source"}
     for idx, item in enumerate(data["items"]):
@@ -303,6 +369,7 @@ def validate_facts(data: Any) -> list[str]:
             errors.append(f"{label}: must be an object.")
             continue
         errors.extend(_check_allowed_keys(item, allowed, required, label))
+        errors.extend(_validate_tags_and_links(item, label))
         fid = item.get("id")
         if not isinstance(fid, str) or not RE_FACT_ID.match(fid):
             errors.append(f"{label}: invalid id '{fid}' (expected FCT-xxx or HYP-xxx).")
@@ -500,10 +567,30 @@ def validate_delta(data: Any, source_name: str = "delta.json") -> list[str]:
         missing_keys = [k for k in req_keys if k not in payload]
         if missing_keys:
             errors.append(f"{olabel} ({target}.{action}): payload missing required keys {missing_keys}.")
+        if target == "decisions" and action == "add":
+            if payload.get("status") not in {"CONFIRMED", "REJECTED"}:
+                errors.append(
+                    f"{olabel} (decisions.add): status must be 'CONFIRMED' or 'REJECTED' "
+                    f"(got {payload.get('status')!r}; use decisions.supersede to supersede)."
+                )
+        if target == "facts" and action == "add":
+            if payload.get("epistemic_status") not in {"verified", "hypothesis"}:
+                errors.append(
+                    f"{olabel} (facts.add): epistemic_status must be 'verified' or 'hypothesis' "
+                    f"(got {payload.get('epistemic_status')!r}; use facts.revoke to refute)."
+                )
         if target == "lessons" and action == "append":
             rule_val = payload.get("rule") or payload.get("lesson")
             if not isinstance(rule_val, str) or len(rule_val.strip()) < 3:
                 errors.append(f"{olabel} (lessons.append): payload requires 'rule' (>= 3 chars).")
+        if (target, action) in {
+            ("constraints", "add"),
+            ("decisions", "add"),
+            ("facts", "add"),
+            ("facts", "refresh"),
+            ("archive", "append"),
+        }:
+            errors.extend(_validate_tags_and_links(payload, f"{olabel} ({target}.{action})"))
     return errors
 
 
@@ -526,7 +613,7 @@ def validate_workspace(
         if size > MAX_AGENTS_BYTES:
             errors.append(f"AGENTS.md is {size} bytes (limit: {MAX_AGENTS_BYTES} bytes).")
 
-    # 3. Validate JSON contracts (including index.json JSON integrity even when --no-dashboard-check)
+    # 3. Validate JSON contracts (including index.json and search/*.json integrity even when --no-dashboard-check)
     json_checks = (
         (".ai/config.json", validate_config),
         (".ai/memory/constraints.json", validate_constraints),
@@ -557,6 +644,21 @@ def validate_workspace(
                     effective_as_of = recorded_as_of
         except json.JSONDecodeError as exc:
             errors.append(f"Invalid JSON in .ai/memory/index.json: {exc}")
+
+    for search_rel in (
+        ".ai/memory/search/catalog.json",
+        ".ai/memory/search/inverted_index.json",
+        ".ai/memory/search/graph.json",
+        ".ai/memory/search/archive_index.json",
+    ):
+        spath = workspace / search_rel
+        if spath.is_file():
+            try:
+                sdata = json.loads(spath.read_text(encoding="utf-8"))
+                if not isinstance(sdata, dict):
+                    errors.append(f"{search_rel} must be a JSON object.")
+            except json.JSONDecodeError as exc:
+                errors.append(f"Invalid JSON in {search_rel}: {exc}")
 
     # 4. Validate tracks/*/state.json
     tracks_dir = workspace / "tracks"

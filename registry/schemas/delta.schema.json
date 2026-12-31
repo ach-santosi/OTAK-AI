@@ -44,7 +44,9 @@
                     "id": { "type": "string", "pattern": "^CON-[0-9]{3,}$" },
                     "scope": { "type": "string", "minLength": 1 },
                     "rule": { "type": "string", "minLength": 5 },
-                    "created_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}" }
+                    "created_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}" },
+                    "tags": { "type": "array", "maxItems": 12, "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 40 } },
+                    "links": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^((CON|DEC|FCT|HYP)-[0-9]{3,}|S[0-9]{2,})$" } }
                   }
                 }
               }
@@ -77,7 +79,9 @@
                     "topic": { "type": "string", "minLength": 3 },
                     "reason": { "type": "string", "minLength": 5 },
                     "evidence": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 2 } },
-                    "reopen_condition": { "type": "string", "minLength": 5 }
+                    "reopen_condition": { "type": "string", "minLength": 5 },
+                    "tags": { "type": "array", "maxItems": 12, "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 40 } },
+                    "links": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^((CON|DEC|FCT|HYP)-[0-9]{3,}|S[0-9]{2,})$" } }
                   }
                 }
               }
@@ -114,7 +118,9 @@
                     "claim": { "type": "string", "minLength": 5 },
                     "source": { "type": "string", "minLength": 3 },
                     "verified_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
-                    "ttl_days": { "type": "integer", "minimum": 1, "maximum": 3650 }
+                    "ttl_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+                    "tags": { "type": "array", "maxItems": 12, "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 40 } },
+                    "links": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^((CON|DEC|FCT|HYP)-[0-9]{3,}|S[0-9]{2,})$" } }
                   }
                 }
               }
@@ -130,7 +136,9 @@
                     "id": { "type": "string", "pattern": "^FCT-[0-9]{3,}$" },
                     "verified_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
                     "ttl_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
-                    "source": { "type": "string", "minLength": 3 }
+                    "source": { "type": "string", "minLength": 3 },
+                    "tags": { "type": "array", "maxItems": 12, "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 40 } },
+                    "links": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^((CON|DEC|FCT|HYP)-[0-9]{3,}|S[0-9]{2,})$" } }
                   }
                 }
               }
@@ -193,7 +201,9 @@
                     "title": { "type": "string", "minLength": 3 },
                     "summary": { "type": "string", "minLength": 3 },
                     "open_items": { "type": "array", "items": { "type": "string" } },
-                    "next_step": { "type": "string" }
+                    "next_step": { "type": "string" },
+                    "tags": { "type": "array", "maxItems": 12, "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 40 } },
+                    "links": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^((CON|DEC|FCT|HYP)-[0-9]{3,}|S[0-9]{2,})$" } }
                   }
                 }
               }
