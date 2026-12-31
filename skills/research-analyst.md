@@ -38,6 +38,6 @@
   3. **Titik Buta / `[BELUM TERBUKTI]`** + cara uji tercepat.
   4. **Klarifikasi (jika perlu):** Pilihan bernomor `1A / 1B / 1C / 1D: Lainnya`.
 - **Delta Memori (`.ai/inbox/`):**
-  - Simpan fakta terverifikasi ke target `facts` (`action: "add"`, `epistemic_status: "verified"`, lengkap dengan `source`, `verified_at`, `ttl_days`).
+  - Simpan fakta terverifikasi ke target `facts` (`action: "add"`, `epistemic_status: "verified"`, lengkap dengan `source`, `verified_at`, `ttl_days`; gunakan `action: "refresh"` untuk menyegarkan TTL fakta yang kedaluwarsa).
   - Simpan asumsi yang belum teruji ke target `facts` dengan `epistemic_status: "hypothesis"`.
   - Jika riset membatalkan opsi secara definitif, usulkan delta `decisions` (`[REJECTED]` + `evidence` + `reopen_condition`).

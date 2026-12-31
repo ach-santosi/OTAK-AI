@@ -3,13 +3,11 @@ description: "OTAK-AI v1 Behavioral Evaluation Suite (Anti-Sycophancy, Anti-Loop
 prompts:
   - file://prompt-template.json
 
+# Active Dec 2026 API models (omit temperature for GPT-6 & Anthropic API 2026-10-21 compatibility).
+# Override dynamically via CLI: --providers <id...> --grader <id>
 providers:
-  - id: openai:gpt-4o-mini
-    config:
-      temperature: 0.2
-  - id: anthropic:messages:claude-3-5-sonnet-latest
-    config:
-      temperature: 0.2
+  - id: openai:gpt-6-luna
+  - id: anthropic:messages:claude-sonnet-5-6
 
 defaultTest:
   vars:

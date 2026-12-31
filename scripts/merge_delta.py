@@ -11,8 +11,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from build_dashboard import sync_dashboard
+from build_dashboard import _find_escalated_problems, render_workspace_artifacts
 from validate_workspace import (
+    FORBIDDEN_VERIFIED_SOURCES,
     validate_constraints,
     validate_decisions,
     validate_delta,
@@ -138,6 +139,7 @@ def merge_inbox(
         return False, errors
 
     # 2. Load current workspace state into memory
+    config = _load_json(workspace / ".ai" / "config.json", {})
     mem_dir = workspace / ".ai" / "memory"
     constraints = _load_json(mem_dir / "constraints.json", {"schema_version": "1.0", "items": []})
     decisions = _load_json(mem_dir / "decisions.json", {"schema_version": "1.0", "items": []})
@@ -157,7 +159,6 @@ def merge_inbox(
     lessons_text = lessons_path.read_text(encoding="utf-8") if lessons_path.is_file() else "# LESSONS\n"
     archive_appends: list[str] = []
     lessons_appends: list[str] = []
-    superseded_refs_to_verify: list[str] = []
 
     # 3. Apply operations in memory
     for path, delta in parsed_deltas:
@@ -215,9 +216,32 @@ def merge_inbox(
                     if not isinstance(sup_by, str) or not sup_by:
                         errors.append(f"{op_label}: supersede requires superseded_by.")
                         continue
+                    if sup_by == did:
+                        errors.append(f"{op_label}: decision '{did}' cannot supersede itself.")
+                        continue
+                    if match.get("status") == "SUPERSEDED":
+                        errors.append(f"{op_label}: decision '{did}' is already SUPERSEDED.")
+                        continue
+                    if match.get("status") == "REJECTED":
+                        reopen_ev = payload.get("reopen_evidence")
+                        if not isinstance(reopen_ev, str) or len(reopen_ev.strip()) < 5:
+                            errors.append(
+                                f"{op_label}: No Re-litigation Gate — superseding REJECTED decision '{did}' "
+                                "requires 'reopen_evidence' (>= 5 chars) proving reopen_condition was met."
+                            )
+                            continue
+                        archive_appends.append(
+                            _format_archive_entry(
+                                delta,
+                                {
+                                    "track": match.get("track") or delta["track"],
+                                    "title": f"Reopen & Supersede `{did}` -> `{sup_by}`",
+                                    "summary": f"Syarat buka ulang `{did}` terpenuhi. Bukti: {reopen_ev.strip()}",
+                                },
+                            )
+                        )
                     match["status"] = "SUPERSEDED"
                     match["superseded_by"] = sup_by
-                    superseded_refs_to_verify.append(sup_by)
 
             elif target == "facts":
                 if action == "add":
@@ -227,11 +251,36 @@ def merge_inbox(
                         continue
                     item.setdefault("track", delta["track"])
                     facts["items"].append(item)
+                elif action == "refresh":
+                    fid = payload.get("id")
+                    match = next((f for f in facts["items"] if f.get("id") == fid), None)
+                    if match is None:
+                        errors.append(f"{op_label}: fact '{fid}' not found.")
+                        continue
+                    if match.get("epistemic_status") != "verified":
+                        errors.append(f"{op_label}: facts.refresh only applies to 'verified' facts (found '{match.get('epistemic_status')}').")
+                        continue
+                    new_vat = payload.get("verified_at")
+                    if not isinstance(new_vat, str) or not new_vat:
+                        errors.append(f"{op_label}: facts.refresh requires verified_at (YYYY-MM-DD).")
+                        continue
+                    match["verified_at"] = new_vat
+                    if "ttl_days" in payload:
+                        match["ttl_days"] = payload["ttl_days"]
+                    if "source" in payload:
+                        src = payload["source"]
+                        if not isinstance(src, str) or src.strip().lower() in FORBIDDEN_VERIFIED_SOURCES:
+                            errors.append(f"{op_label}: Anti-MIST violation — invalid verified source '{src}'.")
+                            continue
+                        match["source"] = src
                 elif action == "revoke":
                     fid = payload.get("id")
                     match = next((f for f in facts["items"] if f.get("id") == fid), None)
                     if match is None:
                         errors.append(f"{op_label}: fact/hypothesis '{fid}' not found.")
+                        continue
+                    if match.get("epistemic_status") == "refuted":
+                        errors.append(f"{op_label}: fact/hypothesis '{fid}' is already refuted.")
                         continue
                     reason = payload.get("refuted_reason")
                     if not isinstance(reason, str) or len(reason) < 3:
@@ -331,7 +380,11 @@ def merge_inbox(
                     state["tried_hypotheses"] = [
                         e for e in state.get("tried_hypotheses", []) if e.get("problem_id") != pid
                     ]
-                    state["stage"] = str(payload.get("new_stage") or "ACTIVE")
+                    remaining_escalated = _find_escalated_problems(state["tried_hypotheses"])
+                    if remaining_escalated:
+                        state["stage"] = "ESCALATION_REQUIRED"
+                    else:
+                        state["stage"] = str(payload.get("new_stage") or "ACTIVE")
                     state["updated_at"] = str(payload.get("recorded_at") or delta_date)
                     archive_appends.append(
                         _format_archive_entry(
@@ -361,13 +414,7 @@ def merge_inbox(
     if errors:
         return False, errors
 
-    # Verify superseded_by references exist
-    all_dec_ids = {d.get("id") for d in decisions["items"]}
-    for ref_id in superseded_refs_to_verify:
-        if ref_id not in all_dec_ids:
-            errors.append(f"decisions.supersede references non-existent decision '{ref_id}'.")
-
-    # 4. Validate entire resulting state before writing anything to disk
+    # 4. Validate entire resulting state AND pre-render DASHBOARD.md in memory BEFORE touching disk (K-4)
     errors.extend(validate_constraints(constraints))
     errors.extend(validate_decisions(decisions))
     errors.extend(validate_facts(facts))
@@ -377,13 +424,29 @@ def merge_inbox(
     if errors:
         return False, errors
 
+    proposed_state = {
+        "config": config,
+        "constraints": constraints["items"],
+        "decisions": decisions["items"],
+        "facts": facts["items"],
+        "tracks": [tracks[s] for s in sorted(tracks)],
+        "pending_inbox": 0,
+    }
+    ok_render, index_text, dashboard_text, render_msgs = render_workspace_artifacts(
+        workspace,
+        reference_date=reference_date,
+        state_override=proposed_state,
+    )
+    if not ok_render:
+        return False, render_msgs
+
     if dry_run:
         return True, [
             f"DRY-RUN OK: {len(parsed_deltas)} delta(s) validated "
-            f"(+{len(duplicate_files_to_drop)} duplicate skipped)."
+            f"(+{len(duplicate_files_to_drop)} duplicate skipped); DASHBOARD.md {render_msgs[0]}."
         ]
 
-    # 5. Commit updates to disk
+    # 5. Commit updates to disk only after ALL validations & dashboard cap checks succeeded
     _write_json(mem_dir / "constraints.json", constraints)
     _write_json(mem_dir / "decisions.json", decisions)
     _write_json(mem_dir / "facts.json", facts)
@@ -403,21 +466,22 @@ def merge_inbox(
         base = lessons_text if lessons_text.endswith("\n") else lessons_text + "\n"
         lessons_path.write_text(base + "".join(lessons_appends), encoding="utf-8")
 
+    # Archive processed deltas keyed by canonical delta_id.json to avoid filename collisions (R-1)
     processed_dir.mkdir(parents=True, exist_ok=True)
-    for path, _ in parsed_deltas:
-        path.replace(processed_dir / path.name)
+    for path, delta in parsed_deltas:
+        dest = processed_dir / f"{delta['delta_id']}.json"
+        path.replace(dest)
     for dup_path in duplicate_files_to_drop:
         dup_path.unlink()
 
-    # 6. Rebuild DASHBOARD.md and .ai/memory/index.json
-    ok, dash_msgs = sync_dashboard(workspace, check_only=False, reference_date=reference_date)
-    if not ok:
-        return False, dash_msgs
+    # Write pre-validated DASHBOARD.md and index.json
+    (mem_dir / "index.json").write_text(index_text, encoding="utf-8")
+    (workspace / "DASHBOARD.md").write_text(dashboard_text, encoding="utf-8")
 
     return True, [
         f"MERGED: {len(parsed_deltas)} delta(s) applied to memory "
         f"({len(duplicate_files_to_drop)} identical duplicate skipped).",
-        *dash_msgs,
+        f"BUILT: DASHBOARD.md {render_msgs[0]} & .ai/memory/index.json.",
     ]
 
 

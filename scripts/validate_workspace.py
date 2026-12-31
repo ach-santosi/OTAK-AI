@@ -11,7 +11,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from build_dashboard import MAX_DASHBOARD_LINES, sync_dashboard
+from build_dashboard import MAX_DASHBOARD_LINES, _parse_iso_date, sync_dashboard
 
 MAX_AGENTS_BYTES = 24000
 
@@ -35,10 +35,25 @@ VALID_STAGES = {"ACTIVE", "WAITING_USER", "ESCALATION_REQUIRED", "DONE", "PAUSED
 VALID_DELTA_TARGET_ACTIONS: dict[str, set[str]] = {
     "constraints": {"add", "revoke"},
     "decisions": {"add", "supersede"},
-    "facts": {"add", "revoke"},
+    "facts": {"add", "refresh", "revoke"},
     "track_state": {"update_track", "record_attempt", "reset_attempts"},
     "archive": {"append"},
     "lessons": {"append"},
+}
+
+REQUIRED_DELTA_PAYLOAD_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("constraints", "add"): ("id", "scope", "rule"),
+    ("constraints", "revoke"): ("id", "revoked_reason"),
+    ("decisions", "add"): ("id", "status", "topic", "reason", "evidence"),
+    ("decisions", "supersede"): ("id", "superseded_by"),
+    ("facts", "add"): ("id", "epistemic_status", "claim", "source"),
+    ("facts", "refresh"): ("id", "verified_at"),
+    ("facts", "revoke"): ("id", "refuted_reason"),
+    ("track_state", "update_track"): (),
+    ("track_state", "record_attempt"): ("problem_id", "hypothesis_hash", "summary", "outcome"),
+    ("track_state", "reset_attempts"): ("problem_id", "reason"),
+    ("archive", "append"): ("summary",),
+    ("lessons", "append"): (),
 }
 
 SECRET_PATTERNS = (
@@ -62,6 +77,22 @@ REQUIRED_WORKSPACE_FILES = (
     ".ai/sessions/archive.md",
     ".github/workflows/brain-sync.yml",
 )
+
+
+def _is_valid_iso_date_prefix(value: Any, exact_date: bool = False) -> bool:
+    if not isinstance(value, str):
+        return False
+    if exact_date:
+        if not RE_ISO_DATE.match(value):
+            return False
+    else:
+        if len(value) < 10 or not RE_ISO_DATE.match(value[:10]):
+            return False
+    try:
+        date.fromisoformat(value[:10])
+    except ValueError:
+        return False
+    return True
 
 
 def _check_allowed_keys(obj: dict[str, Any], allowed: set[str], required: set[str], label: str) -> list[str]:
@@ -144,14 +175,14 @@ def validate_constraints(data: Any) -> list[str]:
             errors.append(f"{label}: rule must be >= 5 chars.")
         if item.get("immutable_verbatim") is not True:
             errors.append(f"{label}: immutable_verbatim must be true.")
-        if not isinstance(item.get("created_at"), str) or len(item.get("created_at", "")) < 10:
-            errors.append(f"{label}: created_at must be >= 10 chars.")
+        if not _is_valid_iso_date_prefix(item.get("created_at")):
+            errors.append(f"{label}: created_at must be a valid ISO date (YYYY-MM-DD...).")
         status = item.get("status")
         if status not in {"active", "revoked"}:
             errors.append(f"{label}: invalid status '{status}'.")
         elif status == "revoked":
-            if not isinstance(item.get("revoked_at"), str) or len(item.get("revoked_at", "")) < 10:
-                errors.append(f"{label}: revoked constraint requires revoked_at (>= 10 chars).")
+            if not _is_valid_iso_date_prefix(item.get("revoked_at")):
+                errors.append(f"{label}: revoked constraint requires valid ISO date revoked_at.")
             if not isinstance(item.get("revoked_reason"), str) or len(item.get("revoked_reason", "")) < 3:
                 errors.append(f"{label}: revoked constraint requires revoked_reason (>= 3 chars).")
     return errors
@@ -169,6 +200,7 @@ def validate_decisions(data: Any) -> list[str]:
         return errors + ["decisions.json: items must be a list."]
 
     seen_ids: set[str] = set()
+    superseded_edges: dict[str, str] = {}
     allowed = {
         "id",
         "track",
@@ -206,8 +238,8 @@ def validate_decisions(data: Any) -> list[str]:
             errors.append(f"{label}: evidence must be a non-empty list of strings (>= 2 chars).")
         if not isinstance(item.get("archive_ref"), str) or len(item.get("archive_ref", "")) < 2:
             errors.append(f"{label}: archive_ref must be >= 2 chars.")
-        if not isinstance(item.get("decided_at"), str) or len(item.get("decided_at", "")) < 10:
-            errors.append(f"{label}: decided_at must be >= 10 chars.")
+        if not _is_valid_iso_date_prefix(item.get("decided_at")):
+            errors.append(f"{label}: decided_at must be a valid ISO date (YYYY-MM-DD...).")
         status = item.get("status")
         if status not in {"CONFIRMED", "REJECTED", "SUPERSEDED"}:
             errors.append(f"{label}: invalid status '{status}'.")
@@ -218,6 +250,26 @@ def validate_decisions(data: Any) -> list[str]:
             sup = item.get("superseded_by")
             if not isinstance(sup, str) or not RE_DEC_ID.match(sup):
                 errors.append(f"{label}: SUPERSEDED decision requires valid superseded_by (DEC-xxx).")
+            elif isinstance(did, str):
+                if sup == did:
+                    errors.append(f"{label}: decision '{did}' cannot supersede itself.")
+                else:
+                    superseded_edges[did] = sup
+
+    # Verify superseded_by references exist and contain no cycles (K-6)
+    for src, target in superseded_edges.items():
+        if target not in seen_ids:
+            errors.append(f"decisions.json: '{src}' superseded_by non-existent decision '{target}'.")
+            continue
+        visited: set[str] = {src}
+        curr: str | None = target
+        while curr is not None:
+            if curr in visited:
+                errors.append(f"decisions.json: circular superseded_by chain detected involving '{src}'.")
+                break
+            visited.add(curr)
+            curr = superseded_edges.get(curr)
+
     return errors
 
 
@@ -274,15 +326,17 @@ def validate_facts(data: Any) -> list[str]:
                 errors.append(f"{label}: verified fact id must start with 'FCT-'.")
             if isinstance(source, str) and source.strip().lower() in FORBIDDEN_VERIFIED_SOURCES:
                 errors.append(f"{label}: Anti-MIST violation — verified fact cannot use opinion source '{source}'.")
-            vat = item.get("verified_at")
-            if not isinstance(vat, str) or not RE_ISO_DATE.match(vat):
-                errors.append(f"{label}: verified fact requires verified_at (YYYY-MM-DD).")
+            if not _is_valid_iso_date_prefix(item.get("verified_at"), exact_date=True):
+                errors.append(f"{label}: verified fact requires valid calendar date verified_at (YYYY-MM-DD).")
             ttl = item.get("ttl_days")
             if not isinstance(ttl, int) or isinstance(ttl, bool) or not (1 <= ttl <= 3650):
                 errors.append(f"{label}: verified fact requires integer ttl_days (1..3650).")
         elif status == "hypothesis":
             if isinstance(fid, str) and not RE_HYP_ONLY.match(fid):
                 errors.append(f"{label}: hypothesis id must start with 'HYP-'.")
+        elif status == "refuted":
+            if not isinstance(item.get("refuted_reason"), str) or len(item.get("refuted_reason", "")) < 3:
+                errors.append(f"{label}: refuted fact/hypothesis requires refuted_reason (>= 3 chars).")
         if "needs_verification" in item and not isinstance(item["needs_verification"], bool):
             errors.append(f"{label}: needs_verification must be boolean.")
         if "refuted_reason" in item and (not isinstance(item["refuted_reason"], str) or len(item["refuted_reason"]) < 3):
@@ -346,8 +400,8 @@ def validate_track_state(data: Any, expected_slug: str | None = None) -> list[st
             errors.append(f"{label}: active_skills must be a list of <= 3 skill IDs.")
     if "next_step" in data and not isinstance(data["next_step"], str):
         errors.append(f"{label}: next_step must be a string.")
-    if not isinstance(data["updated_at"], str) or len(data["updated_at"]) < 10:
-        errors.append(f"{label}: updated_at must be >= 10 chars.")
+    if not _is_valid_iso_date_prefix(data["updated_at"]):
+        errors.append(f"{label}: updated_at must be a valid ISO date (YYYY-MM-DD...).")
 
     hyps = data["tried_hypotheses"]
     if not isinstance(hyps, list):
@@ -356,7 +410,6 @@ def validate_track_state(data: Any, expected_slug: str | None = None) -> list[st
     hyp_allowed = {"problem_id", "attempt", "hypothesis_hash", "summary", "outcome", "reason", "recorded_at"}
     hyp_required = {"problem_id", "attempt", "hypothesis_hash", "summary", "outcome", "recorded_at"}
 
-    # Track unresolved failures per problem_id for Loop Breaker (2/2 or duplicate hash)
     failures_by_prob: dict[str, list[str]] = {}
     for idx, hyp in enumerate(hyps):
         hlabel = f"{label}.tried_hypotheses[{idx}]"
@@ -380,8 +433,8 @@ def validate_track_state(data: Any, expected_slug: str | None = None) -> list[st
             errors.append(f"{hlabel}: invalid outcome '{outcome}'.")
         if "reason" in hyp and not isinstance(hyp["reason"], str):
             errors.append(f"{hlabel}: reason must be a string.")
-        if not isinstance(hyp.get("recorded_at"), str) or len(hyp.get("recorded_at", "")) < 10:
-            errors.append(f"{hlabel}: recorded_at must be >= 10 chars.")
+        if not _is_valid_iso_date_prefix(hyp.get("recorded_at")):
+            errors.append(f"{hlabel}: recorded_at must be a valid ISO date (YYYY-MM-DD...).")
 
         if isinstance(pid, str) and isinstance(hhash, str):
             if outcome == "failed":
@@ -417,8 +470,8 @@ def validate_delta(data: Any, source_name: str = "delta.json") -> list[str]:
         errors.append(f"{source_name}: invalid track '{data['track']}'.")
     if not isinstance(data["session_id"], str) or not RE_SESSION_ID.match(data["session_id"]):
         errors.append(f"{source_name}: invalid session_id '{data['session_id']}'.")
-    if not isinstance(data["created_at"], str) or len(data["created_at"]) < 10:
-        errors.append(f"{source_name}: created_at must be >= 10 chars.")
+    if not _is_valid_iso_date_prefix(data["created_at"]):
+        errors.append(f"{source_name}: created_at must be a valid ISO date (YYYY-MM-DD...).")
 
     ops = data["operations"]
     if not isinstance(ops, list) or not ops:
@@ -434,10 +487,23 @@ def validate_delta(data: Any, source_name: str = "delta.json") -> list[str]:
         action = op.get("action")
         if target not in VALID_DELTA_TARGET_ACTIONS:
             errors.append(f"{olabel}: invalid target '{target}'.")
-        elif action not in VALID_DELTA_TARGET_ACTIONS[target]:
+            continue
+        if action not in VALID_DELTA_TARGET_ACTIONS[target]:
             errors.append(f"{olabel}: action '{action}' is not valid for target '{target}'.")
-        if not isinstance(op.get("payload"), dict):
+            continue
+        payload = op.get("payload")
+        if not isinstance(payload, dict):
             errors.append(f"{olabel}: payload must be a JSON object.")
+            continue
+
+        req_keys = REQUIRED_DELTA_PAYLOAD_KEYS.get((target, action), ())
+        missing_keys = [k for k in req_keys if k not in payload]
+        if missing_keys:
+            errors.append(f"{olabel} ({target}.{action}): payload missing required keys {missing_keys}.")
+        if target == "lessons" and action == "append":
+            rule_val = payload.get("rule") or payload.get("lesson")
+            if not isinstance(rule_val, str) or len(rule_val.strip()) < 3:
+                errors.append(f"{olabel} (lessons.append): payload requires 'rule' (>= 3 chars).")
     return errors
 
 
@@ -460,7 +526,7 @@ def validate_workspace(
         if size > MAX_AGENTS_BYTES:
             errors.append(f"AGENTS.md is {size} bytes (limit: {MAX_AGENTS_BYTES} bytes).")
 
-    # 3. Validate JSON contracts
+    # 3. Validate JSON contracts (including index.json JSON integrity even when --no-dashboard-check)
     json_checks = (
         (".ai/config.json", validate_config),
         (".ai/memory/constraints.json", validate_constraints),
@@ -477,6 +543,20 @@ def validate_workspace(
             errors.append(f"Invalid JSON in {rel}: {exc}")
             continue
         errors.extend(validator(data))
+
+    effective_as_of = as_of
+    index_path = workspace / ".ai" / "memory" / "index.json"
+    if index_path.is_file():
+        try:
+            index_data = json.loads(index_path.read_text(encoding="utf-8"))
+            if not isinstance(index_data, dict):
+                errors.append(".ai/memory/index.json must be a JSON object.")
+            elif effective_as_of is None:
+                recorded_as_of = _parse_iso_date(index_data.get("as_of_date"))
+                if recorded_as_of is not None:
+                    effective_as_of = recorded_as_of
+        except json.JSONDecodeError as exc:
+            errors.append(f"Invalid JSON in .ai/memory/index.json: {exc}")
 
     # 4. Validate tracks/*/state.json
     tracks_dir = workspace / "tracks"
@@ -511,7 +591,7 @@ def validate_workspace(
         if len(lines) > MAX_DASHBOARD_LINES:
             errors.append(f"DASHBOARD.md has {len(lines)} lines (limit: {MAX_DASHBOARD_LINES}).")
     if check_dashboard and not errors:
-        ok, msgs = sync_dashboard(workspace, check_only=True, reference_date=as_of)
+        ok, msgs = sync_dashboard(workspace, check_only=True, reference_date=effective_as_of)
         if not ok:
             errors.extend(msgs)
 

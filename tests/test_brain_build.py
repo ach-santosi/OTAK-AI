@@ -142,6 +142,26 @@ class TestBrainBuildAndValidation(unittest.TestCase):
             errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
             self.assertTrue(any("Missing required eval file: evals/suites/anti-sycophancy.yaml" in e for e in errors), errors)
 
+    def test_blocks_unpinned_promptfoo_latest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp) / "otak"
+            shutil.copytree(ROOT, tmp_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            wf = tmp_root / ".github" / "workflows" / "brain-eval.yml"
+            wf.write_text("on:\n  workflow_dispatch:\njobs:\n  e:\n    steps:\n      - run: npx promptfoo@latest eval\n", encoding="utf-8")
+
+            errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
+            self.assertTrue(any("promptfoo@latest" in e or "exact promptfoo semver" in e for e in errors), errors)
+
+    def test_enforces_runner_temp_in_reusable_workflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp) / "otak"
+            shutil.copytree(ROOT, tmp_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            wf = tmp_root / ".github" / "workflows" / "rw-memory-sync.yml"
+            wf.write_text("on:\n  workflow_call:\njobs:\n  j:\n    steps:\n      - run: echo inside-workspace\n", encoding="utf-8")
+
+            errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
+            self.assertTrue(any("runner.temp" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,12 @@
             "then": {
               "properties": { "id": { "pattern": "^HYP-[0-9]{3,}$" } }
             }
+          },
+          {
+            "if": { "properties": { "epistemic_status": { "const": "refuted" } } },
+            "then": {
+              "required": ["refuted_reason"]
+            }
           }
         ]
       }

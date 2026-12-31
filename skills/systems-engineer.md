@@ -37,6 +37,6 @@
   3. **Risiko / *Edge Cases* & Rencana Rollback** (singkat, 1–3 poin).
   4. **Langkah Berikutnya** (status PR/branch atau pertanyaan teknis `1A / 1B / 1C`).
 - **Delta Memori (`.ai/inbox/`):**
-  - Catat percobaan bug gagal/berhasil ke `track_state` (`action: "record_attempt"` dengan `problem_id`, `attempt`, `hypothesis_hash`, `outcome`, `reason`).
+  - Catat percobaan bug gagal/berhasil ke `track_state` (`action: "record_attempt"` dengan field wajib `problem_id`, `attempt`, `hypothesis_hash`, `summary` >= 5 kar., `outcome`, & `reason`).
   - Catat keputusan arsitektur/kontrak final ke `decisions` (`[CONFIRMED]` / `[REJECTED]`).
-  - Catat temuan teknis terverifikasi (batas API/CI) ke `facts` (`verified` + `source` + `ttl_days`).
+  - Catat temuan teknis terverifikasi (batas API/CI) ke `facts` (`action: "add"` dengan `verified` + `source` + `ttl_days`; gunakan `action: "refresh"` untuk memperbarui TTL fakta kedaluwarsa).

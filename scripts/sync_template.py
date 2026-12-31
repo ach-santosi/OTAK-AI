@@ -16,9 +16,22 @@ from validate_workspace import validate_workspace
 # Boilerplate files owned by the OTAK-AI template (safe to refresh during upgrade).
 # All user data files (PROFILE.md, LESSONS.md, .ai/config.json, .ai/memory/*,
 # .ai/sessions/archive.md, .ai/inbox/*, tracks/*) are strictly protected.
+WORKFLOW_REL_PATH = ".github/workflows/brain-sync.yml"
 MANAGED_TEMPLATE_FILES = (
     "AGENTS.md",
-    ".github/workflows/brain-sync.yml",
+    WORKFLOW_REL_PATH,
+)
+
+# Existing user files that --mode init must never silently overwrite (R-1)
+PROTECTED_INIT_FILES = (
+    "PROFILE.md",
+    "LESSONS.md",
+    "AGENTS.md",
+    ".ai/config.json",
+    ".ai/memory/constraints.json",
+    ".ai/memory/decisions.json",
+    ".ai/memory/facts.json",
+    ".ai/sessions/archive.md",
 )
 
 
@@ -27,6 +40,11 @@ def _render_managed_workflow(template_text: str, brain_repo: str, brain_version:
         r"uses:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/rw-memory-sync\.yml@[^\s]+",
         f"uses: {brain_repo}/.github/workflows/rw-memory-sync.yml@{brain_version}",
         template_text,
+    )
+    updated = re.sub(
+        r"brain_repo:\s*[^\s]+",
+        f"brain_repo: {brain_repo}",
+        updated,
     )
     updated = re.sub(
         r"brain_ref:\s*[^\s]+",
@@ -49,6 +67,7 @@ def sync_workspace(
     brain_version: str | None = None,
     language: str | None = None,
     timezone: str | None = None,
+    skip_workflows: bool = False,
     dry_run: bool = False,
 ) -> tuple[bool, list[str]]:
     if not template_dir.is_dir():
@@ -60,17 +79,22 @@ def sync_workspace(
     messages: list[str] = []
 
     if mode == "init":
-        if config_path.is_file():
+        existing_protected = [rel for rel in PROTECTED_INIT_FILES if (target_dir / rel).is_file()]
+        if existing_protected:
             return False, [
-                f"Target '{target_dir}' already has .ai/config.json. "
+                f"Target '{target_dir}' already contains protected workspace file(s): {existing_protected}. "
                 "Use --mode upgrade to safely update managed template files without overwriting user data."
             ]
         if dry_run:
-            return True, [f"DRY-RUN INIT: would copy {template_dir} -> {target_dir} and customize config."]
+            note = " (skipping .github/workflows/brain-sync.yml)" if skip_workflows else ""
+            return True, [f"DRY-RUN INIT: would copy {template_dir} -> {target_dir}{note} and customize config."]
 
         target_dir.mkdir(parents=True, exist_ok=True)
         for src in sorted(template_dir.rglob("*")):
             rel = src.relative_to(template_dir)
+            rel_posix = rel.as_posix()
+            if skip_workflows and rel_posix == WORKFLOW_REL_PATH:
+                continue
             dst = target_dir / rel
             if src.is_dir():
                 dst.mkdir(parents=True, exist_ok=True)
@@ -92,11 +116,12 @@ def sync_workspace(
         config_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
         # Keep managed workflow & AGENTS.md aligned with chosen brain_repo/brain_version
-        wf_path = target_dir / ".github" / "workflows" / "brain-sync.yml"
-        wf_path.write_text(
-            _render_managed_workflow(wf_path.read_text(encoding="utf-8"), cfg["brain_repo"], cfg["brain_version"]),
-            encoding="utf-8",
-        )
+        wf_path = target_dir / WORKFLOW_REL_PATH
+        if not skip_workflows and wf_path.is_file():
+            wf_path.write_text(
+                _render_managed_workflow(wf_path.read_text(encoding="utf-8"), cfg["brain_repo"], cfg["brain_version"]),
+                encoding="utf-8",
+            )
         agents_path = target_dir / "AGENTS.md"
         agents_path.write_text(
             _render_managed_agents(agents_path.read_text(encoding="utf-8"), cfg["brain_repo"]),
@@ -107,9 +132,18 @@ def sync_workspace(
         if not ok:
             return False, dash_msgs
         val_errors = validate_workspace(target_dir, check_dashboard=True)
+        if skip_workflows:
+            val_errors = [
+                e for e in val_errors if e != f"Missing required workspace file: {WORKFLOW_REL_PATH}"
+            ]
         if val_errors:
             return False, val_errors
         messages.append(f"INITIALIZED: workspace created at {target_dir} (owner={cfg['owner_handle']}).")
+        if skip_workflows:
+            messages.append(
+                f"NOTICE: Skipped writing {WORKFLOW_REL_PATH} (--skip-workflows). "
+                "Add it manually or re-run with a PAT/App token that has 'workflows: write'."
+            )
         messages.extend(dash_msgs)
         return True, messages
 
@@ -124,17 +158,22 @@ def sync_workspace(
     eff_ver = brain_version or cfg.get("brain_version", "v1")
 
     planned_updates: list[str] = []
+    skipped_workflow_diff = False
     for rel in MANAGED_TEMPLATE_FILES:
         src = template_dir / rel
         if not src.is_file():
             return False, [f"Template missing managed file: {rel}"]
         content = src.read_text(encoding="utf-8")
-        if rel == ".github/workflows/brain-sync.yml":
+        if rel == WORKFLOW_REL_PATH:
             content = _render_managed_workflow(content, eff_repo, eff_ver)
         elif rel == "AGENTS.md":
             content = _render_managed_agents(content, eff_repo)
         dst = target_dir / rel
-        if not dst.is_file() or dst.read_text(encoding="utf-8") != content:
+        differs = not dst.is_file() or dst.read_text(encoding="utf-8") != content
+        if differs:
+            if skip_workflows and rel == WORKFLOW_REL_PATH:
+                skipped_workflow_diff = True
+                continue
             planned_updates.append(rel)
             if not dry_run:
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -162,16 +201,30 @@ def sync_workspace(
             config_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     if dry_run:
-        return True, [f"DRY-RUN UPGRADE: would update {planned_updates or ['(no changes)']}."]
+        msgs = [f"DRY-RUN UPGRADE: would update {planned_updates or ['(no changes)']}."]
+        if skipped_workflow_diff:
+            msgs.append(
+                f"NOTICE: {WORKFLOW_REL_PATH} has template updates skipped due to --skip-workflows."
+            )
+        return True, msgs
 
     ok, dash_msgs = sync_dashboard(target_dir, check_only=False)
     if not ok:
         return False, dash_msgs
     val_errors = validate_workspace(target_dir, check_dashboard=True)
+    if skip_workflows:
+        val_errors = [
+            e for e in val_errors if e != f"Missing required workspace file: {WORKFLOW_REL_PATH}"
+        ]
     if val_errors:
         return False, val_errors
 
     messages.append(f"UPGRADED: updated {planned_updates or ['(already up to date)']} — user data untouched.")
+    if skipped_workflow_diff:
+        messages.append(
+            f"NOTICE: {WORKFLOW_REL_PATH} has template updates skipped (--skip-workflows). "
+            "Sync manually from templates/user-workspace or pass a token with 'workflows: write'."
+        )
     messages.extend(dash_msgs)
     return True, messages
 
@@ -187,6 +240,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--brain-version", type=str, default=None, help="Pinned brain version/tag (e.g. v1)")
     parser.add_argument("--language", type=str, default=None, help="Preferred language code (e.g. id, en)")
     parser.add_argument("--timezone", type=str, default=None, help="Preferred IANA timezone (e.g. Asia/Jakarta)")
+    parser.add_argument(
+        "--skip-workflows",
+        action="store_true",
+        help="Skip writing .github/workflows/brain-sync.yml (required when running under default GITHUB_TOKEN)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
     args = parser.parse_args(argv)
 
@@ -199,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         brain_version=args.brain_version,
         language=args.language,
         timezone=args.timezone,
+        skip_workflows=args.skip_workflows,
         dry_run=args.dry_run,
     )
     stream = sys.stdout if ok else sys.stderr
