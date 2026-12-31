@@ -314,7 +314,7 @@ def _run_external_sast(target: Path) -> tuple[dict[str, str], list[dict[str, Any
                 shell=False,
                 check=False,
             )
-            status["ruff"] = "ran"
+            status["ruff"] = f"ran:{ruff_bin}"
             if proc.stdout.strip():
                 for item in json.loads(proc.stdout):
                     loc_file = item.get("filename", str(target))
@@ -348,7 +348,7 @@ def _run_external_sast(target: Path) -> tuple[dict[str, str], list[dict[str, Any
                 shell=False,
                 check=False,
             )
-            status["bandit"] = "ran"
+            status["bandit"] = f"ran:{bandit_bin}"
             if proc.stdout.strip():
                 data = json.loads(proc.stdout)
                 for res in data.get("results", []):
@@ -438,7 +438,12 @@ def audit_target(
         "SEDANG": sum(1 for f in findings if f["severity"] == "SEDANG"),
         "RINGAN": sum(1 for f in findings if f["severity"] == "RINGAN"),
     }
-    verdict = "LOLOS" if counts["KRITIS"] == 0 else "PERLU REVISI"
+    if counts["KRITIS"] > 0:
+        verdict = "PERLU REVISI"
+    elif counts["SEDANG"] > 0:
+        verdict = "PERINGATAN"
+    else:
+        verdict = "LOLOS"
     return {
         "verifier": "security_hygiene_audit",
         "target": str(target),

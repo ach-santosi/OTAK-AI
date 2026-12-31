@@ -645,6 +645,7 @@ def validate_workspace(
         except json.JSONDecodeError as exc:
             errors.append(f"Invalid JSON in .ai/memory/index.json: {exc}")
 
+    search_objs: dict[str, dict[str, Any]] = {}
     for search_rel in (
         ".ai/memory/search/catalog.json",
         ".ai/memory/search/inverted_index.json",
@@ -657,8 +658,72 @@ def validate_workspace(
                 sdata = json.loads(spath.read_text(encoding="utf-8"))
                 if not isinstance(sdata, dict):
                     errors.append(f"{search_rel} must be a JSON object.")
+                else:
+                    search_objs[search_rel] = sdata
             except json.JSONDecodeError as exc:
                 errors.append(f"Invalid JSON in {search_rel}: {exc}")
+
+    # Cross-index integrity check (S-04): verify postings, doc_lengths, graph adjacency, & archive_index exist in catalog
+    if ".ai/memory/search/catalog.json" in search_objs:
+        cat_items = search_objs[".ai/memory/search/catalog.json"].get("items", [])
+        if not isinstance(cat_items, list):
+            errors.append(".ai/memory/search/catalog.json: 'items' must be a list.")
+        else:
+            catalog_ids: set[str] = set()
+            for idx_i, item in enumerate(cat_items):
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+                    errors.append(f".ai/memory/search/catalog.json: items[{idx_i}] missing valid string 'id'.")
+                    continue
+                if item["id"] in catalog_ids:
+                    errors.append(f".ai/memory/search/catalog.json: duplicate item id '{item['id']}'.")
+                catalog_ids.add(item["id"])
+
+            inv_obj = search_objs.get(".ai/memory/search/inverted_index.json")
+            if inv_obj is not None:
+                doc_lengths = inv_obj.get("doc_lengths", {})
+                if isinstance(doc_lengths, dict):
+                    for doc_id in doc_lengths:
+                        if doc_id not in catalog_ids:
+                            errors.append(
+                                f".ai/memory/search/inverted_index.json: doc_lengths references unknown id '{doc_id}'."
+                            )
+                postings = inv_obj.get("postings", {})
+                if isinstance(postings, dict):
+                    for term, plist in postings.items():
+                        if isinstance(plist, dict):
+                            for doc_id in plist:
+                                if doc_id not in catalog_ids:
+                                    errors.append(
+                                        f".ai/memory/search/inverted_index.json: posting '{term}' references unknown id '{doc_id}'."
+                                    )
+
+            graph_obj = search_objs.get(".ai/memory/search/graph.json")
+            if graph_obj is not None:
+                adj = graph_obj.get("adjacency", {})
+                if isinstance(adj, dict):
+                    for node_id, edges in adj.items():
+                        if node_id not in catalog_ids:
+                            errors.append(
+                                f".ai/memory/search/graph.json: adjacency node '{node_id}' missing from catalog."
+                            )
+                        if isinstance(edges, list):
+                            for edge in edges:
+                                tgt = edge.get("target") if isinstance(edge, dict) else None
+                                if isinstance(tgt, str) and tgt not in catalog_ids:
+                                    errors.append(
+                                        f".ai/memory/search/graph.json: edge '{node_id}->{tgt}' points outside catalog."
+                                    )
+
+            arch_obj = search_objs.get(".ai/memory/search/archive_index.json")
+            if arch_obj is not None:
+                sessions = arch_obj.get("sessions", [])
+                if isinstance(sessions, list):
+                    for sess in sessions:
+                        sid = sess.get("id") if isinstance(sess, dict) else None
+                        if isinstance(sid, str) and sid not in catalog_ids:
+                            errors.append(
+                                f".ai/memory/search/archive_index.json: session '{sid}' missing from catalog."
+                            )
 
     # 4. Validate tracks/*/state.json
     tracks_dir = workspace / "tracks"
