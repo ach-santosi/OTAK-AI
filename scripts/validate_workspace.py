@@ -135,7 +135,7 @@ def validate_config(data: Any) -> list[str]:
         errors.append(".ai/config.json: language must be 2..10 chars.")
     if not isinstance(data["timezone"], str) or len(data["timezone"]) < 3:
         errors.append(".ai/config.json: timezone must be >= 3 chars.")
-    if data["default_tier"] not in VALID_TIERS:
+    if not isinstance(data["default_tier"], str) or data["default_tier"] not in VALID_TIERS:
         errors.append(f".ai/config.json: invalid default_tier '{data['default_tier']}'.")
     if not isinstance(data["tier3_require_pr"], bool):
         errors.append(".ai/config.json: tier3_require_pr must be boolean.")
@@ -178,7 +178,7 @@ def validate_constraints(data: Any) -> list[str]:
         if not _is_valid_iso_date_prefix(item.get("created_at")):
             errors.append(f"{label}: created_at must be a valid ISO date (YYYY-MM-DD...).")
         status = item.get("status")
-        if status not in {"active", "revoked"}:
+        if not isinstance(status, str) or status not in {"active", "revoked"}:
             errors.append(f"{label}: invalid status '{status}'.")
         elif status == "revoked":
             if not _is_valid_iso_date_prefix(item.get("revoked_at")):
@@ -241,7 +241,7 @@ def validate_decisions(data: Any) -> list[str]:
         if not _is_valid_iso_date_prefix(item.get("decided_at")):
             errors.append(f"{label}: decided_at must be a valid ISO date (YYYY-MM-DD...).")
         status = item.get("status")
-        if status not in {"CONFIRMED", "REJECTED", "SUPERSEDED"}:
+        if not isinstance(status, str) or status not in {"CONFIRMED", "REJECTED", "SUPERSEDED"}:
             errors.append(f"{label}: invalid status '{status}'.")
         elif status == "REJECTED":
             if not isinstance(item.get("reopen_condition"), str) or len(item.get("reopen_condition", "")) < 5:
@@ -319,7 +319,7 @@ def validate_facts(data: Any) -> list[str]:
             errors.append(f"{label}: source must be >= 3 chars.")
 
         status = item.get("epistemic_status")
-        if status not in {"verified", "hypothesis", "refuted"}:
+        if not isinstance(status, str) or status not in {"verified", "hypothesis", "refuted"}:
             errors.append(f"{label}: invalid epistemic_status '{status}'.")
         elif status == "verified":
             if isinstance(fid, str) and not RE_FCT_ONLY.match(fid):
@@ -385,7 +385,7 @@ def validate_track_state(data: Any, expected_slug: str | None = None) -> list[st
         errors.append(f"{label}: slug '{slug}' does not match directory '{expected_slug}'.")
     if not isinstance(data["title"], str) or len(data["title"]) < 3:
         errors.append(f"{label}: title must be >= 3 chars.")
-    if data["stage"] not in VALID_STAGES:
+    if not isinstance(data["stage"], str) or data["stage"] not in VALID_STAGES:
         errors.append(f"{label}: invalid stage '{data['stage']}'.")
     if not isinstance(data["goal"], str) or len(data["goal"]) < 5:
         errors.append(f"{label}: goal must be >= 5 chars.")
@@ -429,7 +429,7 @@ def validate_track_state(data: Any, expected_slug: str | None = None) -> list[st
         if not isinstance(hyp.get("summary"), str) or len(hyp.get("summary", "")) < 5:
             errors.append(f"{hlabel}: summary must be >= 5 chars.")
         outcome = hyp.get("outcome")
-        if outcome not in {"failed", "succeeded"}:
+        if not isinstance(outcome, str) or outcome not in {"failed", "succeeded"}:
             errors.append(f"{hlabel}: invalid outcome '{outcome}'.")
         if "reason" in hyp and not isinstance(hyp["reason"], str):
             errors.append(f"{hlabel}: reason must be a string.")
@@ -464,7 +464,7 @@ def validate_delta(data: Any, source_name: str = "delta.json") -> list[str]:
         errors.append(f"{source_name}: schema_version must be '1.0'.")
     if not isinstance(data["delta_id"], str) or not RE_DELTA_ID.match(data["delta_id"]):
         errors.append(f"{source_name}: invalid delta_id '{data['delta_id']}'.")
-    if data["source_platform"] not in VALID_PLATFORMS:
+    if not isinstance(data["source_platform"], str) or data["source_platform"] not in VALID_PLATFORMS:
         errors.append(f"{source_name}: invalid source_platform '{data['source_platform']}'.")
     if not isinstance(data["track"], str) or not RE_SLUG.match(data["track"]):
         errors.append(f"{source_name}: invalid track '{data['track']}'.")
@@ -485,10 +485,10 @@ def validate_delta(data: Any, source_name: str = "delta.json") -> list[str]:
         errors.extend(_check_allowed_keys(op, {"target", "action", "payload"}, {"target", "action", "payload"}, olabel))
         target = op.get("target")
         action = op.get("action")
-        if target not in VALID_DELTA_TARGET_ACTIONS:
+        if not isinstance(target, str) or target not in VALID_DELTA_TARGET_ACTIONS:
             errors.append(f"{olabel}: invalid target '{target}'.")
             continue
-        if action not in VALID_DELTA_TARGET_ACTIONS[target]:
+        if not isinstance(action, str) or action not in VALID_DELTA_TARGET_ACTIONS[target]:
             errors.append(f"{olabel}: action '{action}' is not valid for target '{target}'.")
             continue
         payload = op.get("payload")

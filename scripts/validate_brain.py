@@ -224,6 +224,10 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
                 errors.append(
                     "SECURITY: .github/workflows/brain-eval.yml must pin an exact promptfoo semver instead of '@latest'."
                 )
+            if "github.sha" not in non_comment_text:
+                errors.append(
+                    ".github/workflows/brain-eval.yml must bind eval report metadata/artifacts to github.sha."
+                )
         if wf_name.startswith("rw-"):
             if "workflow_call:" not in non_comment_text:
                 errors.append(f"Reusable workflow .github/workflows/{wf_name} must define 'workflow_call:'.")

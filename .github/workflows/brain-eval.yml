@@ -1,7 +1,8 @@
-name: OTAK-AI Behavioral Evals (Promptfoo — Isolated)
+name: OTAK-AI Behavioral Evals (Promptfoo — Isolated Pre-Release Gate)
 
 # SECURITY: Never trigger on pull_request or pull_request_target so untrusted fork PRs
 # cannot access LLM API secrets or execute arbitrary eval configs.
+# PRE-RELEASE GATE: Run via workflow_dispatch on the target release commit BEFORE tagging v1.0.0 / v1.
 on:
   workflow_dispatch:
     inputs:
@@ -49,13 +50,17 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Run Promptfoo behavioral evaluation (pinned version, 1-key or 2-key dynamic)
+      - name: Run Promptfoo behavioral evaluation (commit-bound report)
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           EVAL_SUITE: ${{ inputs.suite || 'all' }}
           OPENAI_MODEL: ${{ inputs.openai_model || 'gpt-6-luna' }}
           ANTHROPIC_MODEL: ${{ inputs.anthropic_model || 'claude-sonnet-5-6' }}
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          REPO_NAME: ${{ github.repository }}
         run: |
           if [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "ERROR: Set at least one of OPENAI_API_KEY or ANTHROPIC_API_KEY in repository secrets." >&2
@@ -80,18 +85,41 @@ jobs:
             fi
           fi
 
-          CMD=(npx --yes "promptfoo@${PROMPTFOO_VERSION}" eval -c evals/promptfooconfig.yaml --no-cache --output evals-report.json --grader "$GRADER" --providers "${PROVIDERS[@]}")
+          mkdir -p eval-artifacts
+          python3 - <<'PY' > eval-artifacts/evals-metadata.json
+          import json, os
+          from datetime import datetime, timezone
+          providers = []
+          if os.environ.get("OPENAI_API_KEY"):
+              providers.append(f"openai:{os.environ['OPENAI_MODEL']}")
+          if os.environ.get("ANTHROPIC_API_KEY"):
+              providers.append(f"anthropic:messages:{os.environ['ANTHROPIC_MODEL']}")
+          meta = {
+              "repository": os.environ["REPO_NAME"],
+              "ref": os.environ["GIT_REF"],
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "run_id": os.environ["RUN_ID"],
+              "run_url": f"https://github.com/{os.environ['REPO_NAME']}/actions/runs/{os.environ['RUN_ID']}",
+              "promptfoo_version": os.environ["PROMPTFOO_VERSION"],
+              "suite": os.environ["EVAL_SUITE"],
+              "providers": providers,
+              "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
+          }
+          print(json.dumps(meta, indent=2))
+          PY
+
+          CMD=(npx --yes "promptfoo@${PROMPTFOO_VERSION}" eval -c evals/promptfooconfig.yaml --no-cache --output eval-artifacts/evals-report.json --grader "$GRADER" --providers "${PROVIDERS[@]}")
           if [ "$EVAL_SUITE" != "all" ]; then
             CMD+=(--filter-metadata "suite=${EVAL_SUITE}")
           fi
 
-          echo "Running Promptfoo ${PROMPTFOO_VERSION} | suite=${EVAL_SUITE} | providers=${PROVIDERS[*]} | grader=${GRADER}"
+          echo "Running Promptfoo ${PROMPTFOO_VERSION} | commit=${COMMIT_SHA} | suite=${EVAL_SUITE} | providers=${PROVIDERS[*]} | grader=${GRADER}"
           "${CMD[@]}"
 
-      - name: Upload Promptfoo eval report
+      - name: Upload commit-bound Promptfoo eval report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: otak-ai-evals-report
-          path: evals-report.json
+          name: otak-ai-evals-report-${{ github.sha }}
+          path: eval-artifacts/
           if-no-files-found: warn

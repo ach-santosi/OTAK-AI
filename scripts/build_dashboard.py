@@ -5,12 +5,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 MAX_DASHBOARD_LINES = 100
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically via same-directory temp file + fsync + os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -405,9 +431,8 @@ def sync_dashboard(
             messages.append(f"OK: DASHBOARD.md ({line_count}/{MAX_DASHBOARD_LINES} lines) & index.json are in sync.")
         return ok, messages
 
-    index_path.parent.mkdir(parents=True, exist_ok=True)
-    index_path.write_text(index_text, encoding="utf-8")
-    dashboard_path.write_text(dashboard_text, encoding="utf-8")
+    atomic_write_text(index_path, index_text)
+    atomic_write_text(dashboard_path, dashboard_text)
     return True, [f"BUILT: DASHBOARD.md ({line_count}/{MAX_DASHBOARD_LINES} lines) & .ai/memory/index.json."]
 
 

@@ -162,6 +162,16 @@ class TestBrainBuildAndValidation(unittest.TestCase):
             errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
             self.assertTrue(any("runner.temp" in e for e in errors), errors)
 
+    def test_requires_commit_sha_binding_in_brain_eval_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp) / "otak"
+            shutil.copytree(ROOT, tmp_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            wf = tmp_root / ".github" / "workflows" / "brain-eval.yml"
+            wf.write_text("on:\n  workflow_dispatch:\njobs:\n  e:\n    steps:\n      - run: npx promptfoo@0.128.0 eval\n", encoding="utf-8")
+
+            errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
+            self.assertTrue(any("github.sha" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

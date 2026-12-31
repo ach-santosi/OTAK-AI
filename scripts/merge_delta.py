@@ -11,7 +11,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from build_dashboard import _find_escalated_problems, render_workspace_artifacts
+from build_dashboard import _find_escalated_problems, atomic_write_text, render_workspace_artifacts
 from validate_workspace import (
     FORBIDDEN_VERIFIED_SOURCES,
     validate_constraints,
@@ -29,8 +29,7 @@ def _load_json(path: Path, default: Any) -> Any:
 
 
 def _write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def _unresolved_failures(tried_hypotheses: list[dict[str, Any]], problem_id: str) -> list[dict[str, Any]]:
@@ -446,7 +445,8 @@ def merge_inbox(
             f"(+{len(duplicate_files_to_drop)} duplicate skipped); DASHBOARD.md {render_msgs[0]}."
         ]
 
-    # 5. Commit updates to disk only after ALL validations & dashboard cap checks succeeded
+    # 5. Commit all memory, track, archive, lessons, index, and dashboard files atomically
+    #    via temp-file + fsync + os.replace BEFORE marking inbox deltas as processed (SEDANG-02).
     _write_json(mem_dir / "constraints.json", constraints)
     _write_json(mem_dir / "decisions.json", decisions)
     _write_json(mem_dir / "facts.json", facts)
@@ -455,28 +455,28 @@ def merge_inbox(
         _write_json(tracks_dir / slug / "state.json", state)
         notes_path = tracks_dir / slug / "notes.md"
         if slug in new_tracks and not notes_path.is_file():
-            notes_path.write_text(f"# Track: {state['title']} (`{slug}`)\n\n## Catatan Kerja\n", encoding="utf-8")
+            atomic_write_text(notes_path, f"# Track: {state['title']} (`{slug}`)\n\n## Catatan Kerja\n")
 
     if archive_appends:
-        archive_path.parent.mkdir(parents=True, exist_ok=True)
         base = archive_text if archive_text.endswith("\n") else archive_text + "\n"
-        archive_path.write_text(base + "".join(archive_appends), encoding="utf-8")
+        atomic_write_text(archive_path, base + "".join(archive_appends))
 
     if lessons_appends:
         base = lessons_text if lessons_text.endswith("\n") else lessons_text + "\n"
-        lessons_path.write_text(base + "".join(lessons_appends), encoding="utf-8")
+        atomic_write_text(lessons_path, base + "".join(lessons_appends))
 
-    # Archive processed deltas keyed by canonical delta_id.json to avoid filename collisions (R-1)
+    # Write pre-validated index.json and DASHBOARD.md atomically
+    atomic_write_text(mem_dir / "index.json", index_text)
+    atomic_write_text(workspace / "DASHBOARD.md", dashboard_text)
+
+    # 6. Final commit marker: move processed inbox deltas LAST (by canonical delta_id.json)
+    #    so an interrupted run leaves pending deltas in .ai/inbox/ for safe recovery.
     processed_dir.mkdir(parents=True, exist_ok=True)
     for path, delta in parsed_deltas:
         dest = processed_dir / f"{delta['delta_id']}.json"
         path.replace(dest)
     for dup_path in duplicate_files_to_drop:
         dup_path.unlink()
-
-    # Write pre-validated DASHBOARD.md and index.json
-    (mem_dir / "index.json").write_text(index_text, encoding="utf-8")
-    (workspace / "DASHBOARD.md").write_text(dashboard_text, encoding="utf-8")
 
     return True, [
         f"MERGED: {len(parsed_deltas)} delta(s) applied to memory "
