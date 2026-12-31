@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Atomic, idempotent Delta-Only Writes merger for OTAK-AI user repo-proyek (.ai/inbox/*.json)."""
+"""Crash-recoverable, idempotent Delta-Only Writes merger for OTAK-AI user repo-proyek (.ai/inbox/*.json).
+
+Uses per-file atomic writes (temp file + fsync + os.replace) combined with a
+Write-Ahead Commit Journal (.ai/inbox/.merge-txn.json) so interrupted multi-file
+commits replay idempotently without duplicating LESSONS.md, archive.md, or IDs.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +26,8 @@ from validate_workspace import (
     validate_track_state,
 )
 
+TXN_JOURNAL_NAME = ".merge-txn.json"
+
 
 def _load_json(path: Path, default: Any) -> Any:
     if not path.is_file():
@@ -28,8 +35,62 @@ def _load_json(path: Path, default: Any) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _write_json(path: Path, data: Any) -> None:
-    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+def _serialize_json(data: Any) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _resolve_workspace_path(workspace_root: Path, rel_path: str) -> Path:
+    if not isinstance(rel_path, str) or not rel_path or Path(rel_path).is_absolute():
+        raise ValueError(f"Invalid relative path in merge transaction journal: {rel_path!r}")
+    resolved = (workspace_root / rel_path).resolve()
+    try:
+        resolved.relative_to(workspace_root)
+    except ValueError as exc:
+        raise ValueError(f"Path escapes workspace in merge transaction journal: {rel_path!r}") from exc
+    return resolved
+
+
+def _apply_commit_journal(workspace: Path, journal_path: Path) -> list[str]:
+    """Replay a persisted Write-Ahead Commit Journal idempotently to completion."""
+    workspace_root = workspace.resolve()
+    journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    if not isinstance(journal, dict) or journal.get("status") != "COMMITTING":
+        raise ValueError(f"Corrupted merge transaction journal at {journal_path}")
+
+    writes = journal.get("writes")
+    moves = journal.get("moves")
+    unlinks = journal.get("unlinks")
+    delta_ids = journal.get("delta_ids", [])
+
+    if not isinstance(writes, dict) or not isinstance(moves, list) or not isinstance(unlinks, list):
+        raise ValueError(f"Malformed merge transaction journal structure at {journal_path}")
+
+    # 1. Apply exact pre-validated full-file snapshots atomically per file (safe to replay N times)
+    for rel_path, content in writes.items():
+        if not isinstance(content, str):
+            raise ValueError(f"Non-string file content in journal for {rel_path!r}")
+        target_path = _resolve_workspace_path(workspace_root, rel_path)
+        atomic_write_text(target_path, content)
+
+    # 2. Move inbox deltas to processed/ (skip if already moved before crash)
+    for move in moves:
+        if not isinstance(move, dict):
+            raise ValueError("Malformed move entry in merge transaction journal.")
+        src_path = _resolve_workspace_path(workspace_root, move.get("src", ""))
+        dest_path = _resolve_workspace_path(workspace_root, move.get("dest", ""))
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        if src_path.is_file():
+            src_path.replace(dest_path)
+
+    # 3. Drop identical duplicate inbox files (skip if already unlinked before crash)
+    for rel_dup in unlinks:
+        dup_path = _resolve_workspace_path(workspace_root, rel_dup)
+        if dup_path.is_file():
+            dup_path.unlink()
+
+    # 4. Remove journal ONLY after every file snapshot and inbox transition has succeeded
+    journal_path.unlink(missing_ok=True)
+    return [str(did) for did in delta_ids]
 
 
 def _unresolved_failures(tried_hypotheses: list[dict[str, Any]], problem_id: str) -> list[dict[str, Any]]:
@@ -94,11 +155,34 @@ def merge_inbox(
     dry_run: bool = False,
     reference_date: date | None = None,
 ) -> tuple[bool, list[str]]:
+    workspace = workspace.resolve()
     inbox_dir = workspace / ".ai" / "inbox"
     processed_dir = inbox_dir / "processed"
-    pending_files = sorted(p for p in inbox_dir.glob("*.json") if p.is_file()) if inbox_dir.is_dir() else []
+    journal_path = inbox_dir / TXN_JOURNAL_NAME
+    recovered_messages: list[str] = []
+
+    # 0. Crash recovery: replay any unfinished Write-Ahead Commit Journal before reading new deltas
+    if journal_path.is_file():
+        if dry_run:
+            return False, [
+                "PENDING RECOVERY: Incomplete merge transaction journal (.ai/inbox/.merge-txn.json) "
+                "detected; run merge_delta.py without --dry-run to complete recovery."
+            ]
+        recovered_ids = _apply_commit_journal(workspace, journal_path)
+        recovered_messages.append(
+            f"RECOVERED: Completed interrupted merge transaction ({len(recovered_ids)} delta(s): "
+            f"{', '.join(recovered_ids) if recovered_ids else 'duplicates-only'})."
+        )
+
+    pending_files = (
+        sorted(p for p in inbox_dir.glob("*.json") if p.is_file() and not p.name.startswith("."))
+        if inbox_dir.is_dir()
+        else []
+    )
 
     if not pending_files:
+        if recovered_messages:
+            return True, recovered_messages
         return True, ["NOOP: No pending delta files in .ai/inbox/."]
 
     # 1. Parse and validate all pending deltas up front (atomic fail-fast)
@@ -445,40 +529,56 @@ def merge_inbox(
             f"(+{len(duplicate_files_to_drop)} duplicate skipped); DASHBOARD.md {render_msgs[0]}."
         ]
 
-    # 5. Commit all memory, track, archive, lessons, index, and dashboard files atomically
-    #    via temp-file + fsync + os.replace BEFORE marking inbox deltas as processed (SEDANG-02).
-    _write_json(mem_dir / "constraints.json", constraints)
-    _write_json(mem_dir / "decisions.json", decisions)
-    _write_json(mem_dir / "facts.json", facts)
+    # 5. Stage complete pre-validated target snapshots into a Write-Ahead Commit Journal
+    #    (.ai/inbox/.merge-txn.json) written atomically BEFORE modifying any target file.
+    #    If the process crashes mid-commit, the next merge_inbox() replays exact snapshots
+    #    idempotently (zero duplicate LESSONS/archive appends, zero duplicate-ID failures).
+    staged_writes: dict[str, str] = {
+        ".ai/memory/constraints.json": _serialize_json(constraints),
+        ".ai/memory/decisions.json": _serialize_json(decisions),
+        ".ai/memory/facts.json": _serialize_json(facts),
+    }
 
     for slug, state in sorted(tracks.items()):
-        _write_json(tracks_dir / slug / "state.json", state)
+        staged_writes[f"tracks/{slug}/state.json"] = _serialize_json(state)
         notes_path = tracks_dir / slug / "notes.md"
         if slug in new_tracks and not notes_path.is_file():
-            atomic_write_text(notes_path, f"# Track: {state['title']} (`{slug}`)\n\n## Catatan Kerja\n")
+            staged_writes[f"tracks/{slug}/notes.md"] = f"# Track: {state['title']} (`{slug}`)\n\n## Catatan Kerja\n"
 
     if archive_appends:
         base = archive_text if archive_text.endswith("\n") else archive_text + "\n"
-        atomic_write_text(archive_path, base + "".join(archive_appends))
+        staged_writes[".ai/sessions/archive.md"] = base + "".join(archive_appends)
 
     if lessons_appends:
         base = lessons_text if lessons_text.endswith("\n") else lessons_text + "\n"
-        atomic_write_text(lessons_path, base + "".join(lessons_appends))
+        staged_writes["LESSONS.md"] = base + "".join(lessons_appends)
 
-    # Write pre-validated index.json and DASHBOARD.md atomically
-    atomic_write_text(mem_dir / "index.json", index_text)
-    atomic_write_text(workspace / "DASHBOARD.md", dashboard_text)
+    staged_writes[".ai/memory/index.json"] = index_text
+    staged_writes["DASHBOARD.md"] = dashboard_text
 
-    # 6. Final commit marker: move processed inbox deltas LAST (by canonical delta_id.json)
-    #    so an interrupted run leaves pending deltas in .ai/inbox/ for safe recovery.
-    processed_dir.mkdir(parents=True, exist_ok=True)
-    for path, delta in parsed_deltas:
-        dest = processed_dir / f"{delta['delta_id']}.json"
-        path.replace(dest)
-    for dup_path in duplicate_files_to_drop:
-        dup_path.unlink()
+    staged_moves = [
+        {
+            "src": path.resolve().relative_to(workspace).as_posix(),
+            "dest": f".ai/inbox/processed/{delta['delta_id']}.json",
+        }
+        for path, delta in parsed_deltas
+    ]
+    staged_unlinks = [dup_path.resolve().relative_to(workspace).as_posix() for dup_path in duplicate_files_to_drop]
 
-    return True, [
+    journal_payload = {
+        "schema_version": "1.0",
+        "status": "COMMITTING",
+        "delta_ids": [delta["delta_id"] for _, delta in parsed_deltas],
+        "writes": staged_writes,
+        "moves": staged_moves,
+        "unlinks": staged_unlinks,
+    }
+    atomic_write_text(journal_path, _serialize_json(journal_payload))
+
+    # 6. Apply staged snapshots (per-file atomic write), move inbox deltas last, and remove journal
+    _apply_commit_journal(workspace, journal_path)
+
+    return True, recovered_messages + [
         f"MERGED: {len(parsed_deltas)} delta(s) applied to memory "
         f"({len(duplicate_files_to_drop)} identical duplicate skipped).",
         f"BUILT: DASHBOARD.md {render_msgs[0]} & .ai/memory/index.json.",
@@ -486,7 +586,9 @@ def merge_inbox(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Merge pending .ai/inbox/*.json deltas atomically")
+    parser = argparse.ArgumentParser(
+        description="Merge pending .ai/inbox/*.json deltas with WAL crash-recovery journal"
+    )
     parser.add_argument("--workspace", type=Path, required=True, help="Path to user repo-proyek root")
     parser.add_argument("--dry-run", action="store_true", help="Validate deltas without modifying disk")
     parser.add_argument("--as-of", type=str, default=None, help="Optional YYYY-MM-DD reference date for TTL checks")
