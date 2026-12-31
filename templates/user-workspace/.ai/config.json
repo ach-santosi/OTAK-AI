@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "brain_repo": "ach-santosi/OTAK-AI",
+  "brain_version": "v1",
+  "owner_handle": "CHANGE_ME",
+  "language": "id",
+  "timezone": "Asia/Jakarta",
+  "default_tier": "auto",
+  "tier3_require_pr": true
+}

@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from build_brain import MAX_BUNDLE_BYTES, compile_bundle
+from validate_workspace import validate_workspace
 
 MAX_AGENTS_BYTES = 24000
 MAX_BOOTSTRAP_CHARS = 1800
@@ -190,7 +191,15 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
         except json.JSONDecodeError as exc:
             errors.append(f"Invalid JSON in registry/schemas/{schema_name}: {exc}")
 
-    # 6. Public-repo secret scan across text files
+    # 6. Validate shipped templates/user-workspace blueprint
+    template_dir = root / "templates" / "user-workspace"
+    if not template_dir.is_dir():
+        errors.append("Missing templates/user-workspace directory.")
+    else:
+        for tpl_err in validate_workspace(template_dir, check_dashboard=True):
+            errors.append(f"templates/user-workspace: {tpl_err}")
+
+    # 7. Public-repo secret scan across text files
     for path in root.rglob("*"):
         if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
             continue
@@ -201,8 +210,8 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
         except UnicodeDecodeError:
             continue
         rel = path.relative_to(root)
-        # Skip scanning regex literals inside validate_brain.py itself
-        if rel == Path("scripts/validate_brain.py"):
+        # Skip scanning regex literals inside validator scripts themselves
+        if rel in {Path("scripts/validate_brain.py"), Path("scripts/validate_workspace.py")}:
             continue
         for pattern in SECRET_PATTERNS:
             if pattern.search(text):

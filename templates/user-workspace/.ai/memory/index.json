@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "last_memory_date": "2026-01-01",
+  "summary": {
+    "active_constraints": 1,
+    "revoked_constraints": 0,
+    "confirmed_decisions": 0,
+    "rejected_decisions": 0,
+    "superseded_decisions": 0,
+    "verified_facts": 0,
+    "expired_facts": 0,
+    "hypotheses": 0,
+    "refuted_facts": 0,
+    "tracks_total": 1,
+    "tracks_escalated": 0,
+    "pending_inbox": 0
+  },
+  "tracks": [
+    {
+      "slug": "getting-started",
+      "title": "Setup Awal Workspace OTAK-AI",
+      "stage": "ACTIVE",
+      "next_step": "Ubah owner_handle di .ai/config.json lalu isi PROFILE.md.",
+      "active_skills": [
+        "executive-ops"
+      ],
+      "escalated_problems": []
+    }
+  ],
+  "constraints_by_scope": {
+    "global": [
+      "CON-001"
+    ]
+  },
+  "decisions_by_track": {},
+  "facts_by_track": {},
+  "expired_fact_ids": []
+}
