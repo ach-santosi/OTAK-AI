@@ -39,7 +39,7 @@ UNTRUSTED_GHA_EXPR = re.compile(
     r")\s*\}\}"
 )
 RE_PULL_REQUEST_TARGET = re.compile(
-    r"(?:^\s*pull_request_target\s*:|^\s*on\s*:\s*\[[^\]]*\bpull_request_target\b[^\]]*\]|^\s*-\s*pull_request_target\b)"
+    r"(?:^\s*pull_request_target\s*:|^\s*on\s*:\s*pull_request_target\b|^\s*on\s*:\s*\[[^\]]*\bpull_request_target\b[^\]]*\]|^\s*-\s*pull_request_target\b)"
 )
 RE_RUN_KEY = re.compile(r"^(\s*)(?:-\s+)?run\s*:(.*)$")
 UNPINNED_LATEST = re.compile(r"(?:npx|npm\s+exec|uses:)[^\n]*@latest\b")

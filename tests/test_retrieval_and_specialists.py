@@ -558,6 +558,12 @@ class TestLargeScaleRetrievalAndSpecialists(unittest.TestCase):
             self.assertIn("GHA_PULL_REQUEST_TARGET", rules_single)
             self.assertIn("GHA_SCRIPT_INJECTION", rules_single)
 
+            scalar_wf = wf_dir / "scalar.yml"
+            scalar_wf.write_text("on: pull_request_target\njobs: {}\n", encoding="utf-8")
+            rep_scalar = security_hygiene_audit.audit_target(scalar_wf)
+            self.assertEqual(rep_scalar["verdict"], "PERLU REVISI")
+            self.assertIn("GHA_PULL_REQUEST_TARGET", {f["rule"] for f in rep_scalar["findings"]})
+
             # Safe env: binding must NOT trigger false positive GHA_SCRIPT_INJECTION
             safe_wf = wf_dir / "safe.yml"
             safe_wf.write_text(
