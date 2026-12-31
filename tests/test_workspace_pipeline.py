@@ -993,6 +993,205 @@ class TestWorkspacePipeline(unittest.TestCase):
             )
         )
 
+    def test_wal_replay_after_crash_between_lessons_archive_and_dashboard_prevents_duplication(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            lesson_marker = "WAL replay lesson must appear exactly once."
+            archive_marker = "WAL replay archive summary must appear exactly once."
+            inbox_file = _write_delta(
+                ws,
+                "20261231-142000-claude-wal1",
+                [
+                    {
+                        "target": "constraints",
+                        "action": "add",
+                        "payload": {
+                            "id": "CON-099",
+                            "scope": "global",
+                            "rule": "WAL constraint added before crash must survive replay cleanly.",
+                        },
+                    },
+                    {
+                        "target": "decisions",
+                        "action": "add",
+                        "payload": {
+                            "id": "DEC-099",
+                            "status": "CONFIRMED",
+                            "topic": "WAL Commit Journal",
+                            "reason": "Guarantees idempotent replay after mid-commit crash.",
+                            "evidence": ["Regression test"],
+                        },
+                    },
+                    {
+                        "target": "facts",
+                        "action": "add",
+                        "payload": {
+                            "id": "FCT-099",
+                            "epistemic_status": "verified",
+                            "claim": "WAL journal snapshots prevent duplicate appends.",
+                            "source": "merge_delta.py",
+                            "verified_at": "2026-12-31",
+                            "ttl_days": 90,
+                        },
+                    },
+                    {"target": "archive", "action": "append", "payload": {"title": "WAL Test", "summary": archive_marker}},
+                    {"target": "lessons", "action": "append", "payload": {"rule": lesson_marker}},
+                ],
+            )
+            real_atomic = merge_delta.atomic_write_text
+
+            def crash_on_dashboard(path: Path, text: str) -> None:
+                if path.name == "DASHBOARD.md":
+                    raise OSError("simulated crash after LESSONS.md and archive.md were already written")
+                real_atomic(path, text)
+
+            with mock.patch("merge_delta.atomic_write_text", side_effect=crash_on_dashboard):
+                with self.assertRaises(OSError):
+                    merge_delta.merge_inbox(ws)
+
+            # Confirm crash happened AFTER lessons/archive were written & journal remains on disk
+            journal_path = ws / ".ai" / "inbox" / ".merge-txn.json"
+            self.assertTrue(journal_path.is_file())
+            self.assertTrue(inbox_file.is_file())
+            self.assertEqual((ws / "LESSONS.md").read_text(encoding="utf-8").count(lesson_marker), 1)
+            self.assertEqual((ws / ".ai" / "sessions" / "archive.md").read_text(encoding="utf-8").count(archive_marker), 1)
+
+            # validate_workspace must flag the unrecovered journal; dry_run must not mutate disk
+            val_errs = validate_workspace.validate_workspace(ws, check_dashboard=False)
+            self.assertTrue(any(".merge-txn.json" in e for e in val_errs), val_errs)
+            ok_dry, dry_msgs = merge_delta.merge_inbox(ws, dry_run=True)
+            self.assertFalse(ok_dry)
+            self.assertTrue(any("PENDING RECOVERY" in m for m in dry_msgs), dry_msgs)
+            self.assertTrue(journal_path.is_file())
+
+            # Replay merge_inbox() a SECOND time: must recover cleanly with ZERO duplication
+            ok_replay, replay_msgs = merge_delta.merge_inbox(ws)
+            self.assertTrue(ok_replay, replay_msgs)
+            self.assertTrue(any("RECOVERED:" in m for m in replay_msgs), replay_msgs)
+            self.assertFalse(journal_path.exists())
+            self.assertFalse(inbox_file.exists())
+            self.assertTrue((ws / ".ai" / "inbox" / "processed" / "20261231-142000-claude-wal1.json").is_file())
+
+            self.assertEqual((ws / "LESSONS.md").read_text(encoding="utf-8").count(lesson_marker), 1)
+            self.assertEqual((ws / ".ai" / "sessions" / "archive.md").read_text(encoding="utf-8").count(archive_marker), 1)
+            constraints = json.loads((ws / ".ai" / "memory" / "constraints.json").read_text(encoding="utf-8"))
+            self.assertEqual([c["id"] for c in constraints["items"]].count("CON-099"), 1)
+            self.assertEqual(validate_workspace.validate_workspace(ws, check_dashboard=True), [])
+
+    def test_wal_replay_after_early_memory_crash_then_merges_subsequent_new_delta(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            lesson_1 = "First delta lesson recovered from early memory crash."
+            lesson_2 = "Second delta lesson merged cleanly after recovery."
+            _write_delta(
+                ws,
+                "20261231-142100-claude-wal2a",
+                [
+                    {
+                        "target": "constraints",
+                        "action": "add",
+                        "payload": {
+                            "id": "CON-101",
+                            "scope": "global",
+                            "rule": "Constraint written before decisions.json crash.",
+                        },
+                    },
+                    {"target": "lessons", "action": "append", "payload": {"rule": lesson_1}},
+                ],
+            )
+            real_atomic = merge_delta.atomic_write_text
+
+            def crash_on_decisions(path: Path, text: str) -> None:
+                if path.name == "decisions.json":
+                    raise OSError("simulated crash right after constraints.json write")
+                real_atomic(path, text)
+
+            with mock.patch("merge_delta.atomic_write_text", side_effect=crash_on_decisions):
+                with self.assertRaises(OSError):
+                    merge_delta.merge_inbox(ws)
+
+            # constraints.json ALREADY has CON-101 on disk; now a second delta arrives before recovery
+            _write_delta(
+                ws,
+                "20261231-142200-claude-wal2b",
+                [
+                    {
+                        "target": "facts",
+                        "action": "add",
+                        "payload": {
+                            "id": "FCT-102",
+                            "epistemic_status": "verified",
+                            "claim": "Second delta applies after WAL recovery.",
+                            "source": "test",
+                            "verified_at": "2026-12-31",
+                            "ttl_days": 60,
+                        },
+                    },
+                    {"target": "lessons", "action": "append", "payload": {"rule": lesson_2}},
+                ],
+            )
+
+            # Second merge_inbox() call recovers Txn 1 (no duplicate CON-101 error!) AND merges Txn 2
+            ok, msgs = merge_delta.merge_inbox(ws)
+            self.assertTrue(ok, msgs)
+            self.assertTrue(any("RECOVERED:" in m for m in msgs), msgs)
+            self.assertTrue(any("MERGED: 1 delta(s)" in m for m in msgs), msgs)
+            lessons_text = (ws / "LESSONS.md").read_text(encoding="utf-8")
+            self.assertEqual(lessons_text.count(lesson_1), 1)
+            self.assertEqual(lessons_text.count(lesson_2), 1)
+            self.assertTrue((ws / ".ai" / "inbox" / "processed" / "20261231-142100-claude-wal2a.json").is_file())
+            self.assertTrue((ws / ".ai" / "inbox" / "processed" / "20261231-142200-claude-wal2b.json").is_file())
+            self.assertEqual(validate_workspace.validate_workspace(ws, check_dashboard=True), [])
+
+    def test_wal_replay_after_crash_mid_inbox_move_completes_without_duplication(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            lesson_a = "Batch delta A lesson."
+            lesson_b = "Batch delta B lesson."
+            _write_delta(
+                ws,
+                "20261231-142300-claude-wal3a",
+                [{"target": "lessons", "action": "append", "payload": {"rule": lesson_a}}],
+            )
+            _write_delta(
+                ws,
+                "20261231-142400-claude-wal3b",
+                [{"target": "lessons", "action": "append", "payload": {"rule": lesson_b}}],
+            )
+
+            real_replace = Path.replace
+
+            def fail_on_second_move(self_path: Path, target: Path) -> Path:
+                if self_path.name == "20261231-142400-claude-wal3b.json":
+                    raise OSError("simulated crash after first delta moved to processed/")
+                return real_replace(self_path, target)
+
+            with mock.patch.object(Path, "replace", fail_on_second_move):
+                with self.assertRaises(OSError):
+                    merge_delta.merge_inbox(ws)
+
+            # First delta already moved, second still in inbox, journal still present
+            self.assertTrue((ws / ".ai" / "inbox" / "processed" / "20261231-142300-claude-wal3a.json").is_file())
+            self.assertTrue((ws / ".ai" / "inbox" / "20261231-142400-claude-wal3b.json").is_file())
+            self.assertTrue((ws / ".ai" / "inbox" / ".merge-txn.json").is_file())
+
+            # Replay finishes moving second delta and leaves both lessons present exactly once
+            ok, msgs = merge_delta.merge_inbox(ws)
+            self.assertTrue(ok, msgs)
+            self.assertTrue(any("RECOVERED:" in m for m in msgs), msgs)
+            self.assertFalse((ws / ".ai" / "inbox" / ".merge-txn.json").exists())
+            self.assertTrue((ws / ".ai" / "inbox" / "processed" / "20261231-142400-claude-wal3b.json").is_file())
+            lessons_text = (ws / "LESSONS.md").read_text(encoding="utf-8")
+            self.assertEqual(lessons_text.count(lesson_a), 1)
+            self.assertEqual(lessons_text.count(lesson_b), 1)
+            self.assertEqual(validate_workspace.validate_workspace(ws, check_dashboard=True), [])
+
 
 if __name__ == "__main__":
     unittest.main()

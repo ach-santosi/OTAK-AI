@@ -65,7 +65,7 @@ def _list_pending_inbox(workspace: Path) -> list[Path]:
     inbox_dir = workspace / ".ai" / "inbox"
     if not inbox_dir.is_dir():
         return []
-    return sorted(p for p in inbox_dir.glob("*.json") if p.is_file())
+    return sorted(p for p in inbox_dir.glob("*.json") if p.is_file() and not p.name.startswith("."))
 
 
 def _load_tracks(workspace: Path) -> list[dict[str, Any]]:

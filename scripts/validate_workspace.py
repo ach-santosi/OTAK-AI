@@ -573,10 +573,18 @@ def validate_workspace(
                 continue
             errors.extend(validate_track_state(state_data, expected_slug=track_dir.name))
 
-    # 5. Validate any pending deltas in .ai/inbox/*.json
+    # 5. Validate any pending deltas in .ai/inbox/*.json and flag unrecovered merge journal
     inbox_dir = workspace / ".ai" / "inbox"
     if inbox_dir.is_dir():
-        for delta_path in sorted(inbox_dir.glob("*.json")):
+        txn_journal = inbox_dir / ".merge-txn.json"
+        if txn_journal.exists():
+            errors.append(
+                "Incomplete merge transaction journal detected (.ai/inbox/.merge-txn.json); "
+                "run merge_delta.py to complete crash recovery."
+            )
+        for delta_path in sorted(
+            p for p in inbox_dir.glob("*.json") if p.is_file() and not p.name.startswith(".")
+        ):
             try:
                 delta_data = json.loads(delta_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError as exc:
