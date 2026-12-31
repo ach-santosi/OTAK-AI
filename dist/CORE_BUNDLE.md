@@ -81,7 +81,7 @@ Sebelum menyetujui atau menolak rancangan, asumsi, atau klaim penting pengguna, 
 3. `facts.json` (`FCT-xxx` / `HYP-xxx`): Fakta `[VERIFIED]` (`source`, `verified_at`, `ttl_days`; segarkan via `facts.refresh`) terpisah dari `hypothesis`.
 4. `PROFILE.md` & `LESSONS.md`: Preferensi & koreksi perilaku AI per pengguna.
 5. `sessions/archive.md` (auto-shard `archive-partN.md` *append-only* >500 baris) & `tracks/<slug>/state.json`.
-6. **Retrieval Skala Besar:** Kueri via `scripts/query_memory.py` (BM25+1-hop) atau `.ai/memory/search/*.json`; sertakan `tags` (3–5 ID/EN) & `links` di delta.
+6. **Retrieval Skala Besar:** Kueri via `scripts/query_memory.py` (BM25 + sinonim ID↔EN + fuzzy + 2-hop) atau `.ai/memory/search/*.json`; sertakan `tags` (3–5 ID/EN) & `links` di delta.
 
 ## 2. Anti-Putar (*No Re-litigation* & *Loop Breaker*)
 - **No Re-litigation Gate:** Opsi `[REJECTED]` **dilarang dibahas ulang** atau di-`supersede` tanpa `reopen_evidence` yang memenuhi `reopen_condition`. Baca `archive_ref` sebelum membuka ulang.
@@ -90,6 +90,6 @@ Sebelum menyetujui atau menolak rancangan, asumsi, atau klaim penting pengguna, 
 
 ## 3. Delta-Only Writes (Anti *Context Collapse*)
 - **Dilarang menulis ulang langsung** file memori utama (`constraints/decisions/facts.json`, `archive*.md`).
-- Tulis **1 delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` (`delta.schema.json`); CI (`merge_delta.py`) menggabungkan atomik & merakit `DASHBOARD.md` + `.ai/memory/search/`.
+- **Hard Gate CLI:** Di lingkungan *executable*, wajib tulis delta lewat `scripts/emit_delta.py` (validasi skema + *dry-run merge* sebelum menulis ke `.ai/inbox/`); CI (`merge_delta.py`) menggabungkan atomik & merakit `DASHBOARD.md` + `.ai/memory/search/`.
 - **Fallback *Read-Only*:** Cetak blok JSON berlabel **"DELTA MEMORI SIAP SIMPAN"** + path `.ai/inbox/...`.
 - **Sesi Panjang:** Mendekati ~15+ balasan atau mulai berputar, sarankan `HANDOVER` dengan 1 delta `archive` (`summary`, `open_items`, `next_step`).

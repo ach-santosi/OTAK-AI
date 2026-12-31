@@ -295,7 +295,87 @@ def _is_workflow_file(path: Path, rel: str) -> bool:
     return "/.github/workflows/" in resolved_posix or rel.startswith("workflows/") or "/workflows/" in f"/{rel}"
 
 
-def audit_target(target: Path, ignore_paths: set[str] | None = None) -> dict[str, Any]:
+def _run_external_sast(target: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Run allowlisted local SAST/linters (ruff, bandit) if installed, strictly with shell=False."""
+    import shutil
+    import subprocess
+
+    status: dict[str, str] = {}
+    ext_findings: list[dict[str, Any]] = []
+
+    ruff_bin = shutil.which("ruff")
+    if ruff_bin:
+        try:
+            proc = subprocess.run(
+                [ruff_bin, "check", "--select", "S", "--output-format", "json", str(target)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                shell=False,
+                check=False,
+            )
+            status["ruff"] = "ran"
+            if proc.stdout.strip():
+                for item in json.loads(proc.stdout):
+                    loc_file = item.get("filename", str(target))
+                    loc_row = item.get("location", {}).get("row", 1)
+                    ext_findings.append(
+                        {
+                            "severity": "SEDANG",
+                            "rule": f"RUFF_{item.get('code', 'SEC')}",
+                            "location": f"{loc_file}:{loc_row}",
+                            "evidence": str(item.get("message", ""))[:140],
+                            "remediation": "Tinjau temuan SAST ruff (ruleset flake8-bandit S).",
+                        }
+                    )
+        except Exception as exc:  # noqa: BLE001
+            status["ruff"] = f"error:{type(exc).__name__}"
+    else:
+        status["ruff"] = "not_installed"
+
+    bandit_bin = shutil.which("bandit")
+    if bandit_bin:
+        try:
+            bandit_cmd = [bandit_bin]
+            if target.is_dir():
+                bandit_cmd.append("-r")
+            bandit_cmd.extend(["-f", "json", "-q", str(target)])
+            proc = subprocess.run(
+                bandit_cmd,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                shell=False,
+                check=False,
+            )
+            status["bandit"] = "ran"
+            if proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                for res in data.get("results", []):
+                    sev_raw = str(res.get("issue_severity", "MEDIUM")).upper()
+                    sev = "KRITIS" if sev_raw == "HIGH" else ("SEDANG" if sev_raw == "MEDIUM" else "RINGAN")
+                    ext_findings.append(
+                        {
+                            "severity": sev,
+                            "rule": f"BANDIT_{res.get('test_id', 'B000')}",
+                            "location": f"{res.get('filename', str(target))}:{res.get('line_number', 1)}",
+                            "evidence": str(res.get("issue_text", ""))[:140],
+                            "remediation": "Tinjau & perbaiki temuan Bandit SAST.",
+                        }
+                    )
+        except Exception as exc:  # noqa: BLE001
+            status["bandit"] = f"error:{type(exc).__name__}"
+    else:
+        status["bandit"] = "not_installed"
+
+    return status, ext_findings
+
+
+def audit_target(
+    target: Path,
+    ignore_paths: set[str] | None = None,
+    with_external: bool = False,
+) -> dict[str, Any]:
     target = target.resolve()
     ignored = ignore_paths or set()
     findings: list[dict[str, Any]] = []
@@ -348,6 +428,11 @@ def audit_target(target: Path, ignore_paths: set[str] | None = None) -> dict[str
         if _is_workflow_file(path, rel):
             findings.extend(_scan_workflow(rel, text))
 
+    external_tools: dict[str, str] = {}
+    if with_external:
+        external_tools, ext_findings = _run_external_sast(target)
+        findings.extend(ext_findings)
+
     counts = {
         "KRITIS": sum(1 for f in findings if f["severity"] == "KRITIS"),
         "SEDANG": sum(1 for f in findings if f["severity"] == "SEDANG"),
@@ -360,9 +445,10 @@ def audit_target(target: Path, ignore_paths: set[str] | None = None) -> dict[str
         "files_scanned": files_scanned,
         "verdict": verdict,
         "counts": counts,
+        "external_tools": external_tools,
         "static_limitations": (
             "Pure-stdlib static baseline (AST import/assignment alias tracking + indentation-aware GHA run-block scan); "
-            "does not replace full YAML/DAST or interprocedural taint analysis."
+            "pass --with-external to also run installed local SAST tools (ruff/bandit). Does not replace full DAST."
         ),
         "findings": findings,
     }
@@ -374,6 +460,9 @@ def _format_human(report: dict[str, Any]) -> str:
         f"VERIFIER: security_hygiene_audit | Verdict: {report['verdict']} "
         f"(KRITIS: {c['KRITIS']} | SEDANG: {c['SEDANG']} | RINGAN: {c['RINGAN']} | Files: {report['files_scanned']})"
     ]
+    if report.get("external_tools"):
+        ext_summary = ", ".join(f"{k}={v}" for k, v in sorted(report["external_tools"].items()))
+        lines.append(f"- External SAST: {ext_summary}")
     if not report["findings"]:
         lines.append("- Tidak ada temuan keamanan/hygiene statis.")
         return "\n".join(lines)
@@ -388,6 +477,11 @@ def _format_human(report: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Deterministic L3 Static Security & Hygiene Verifier")
     parser.add_argument("--target", type=Path, required=True, help="Directory or file to audit")
+    parser.add_argument(
+        "--with-external",
+        action="store_true",
+        help="Also run installed local SAST tools (ruff, bandit) if available on PATH",
+    )
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output structured JSON")
     args = parser.parse_args(argv)
 
@@ -395,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: Target path does not exist: {args.target}", file=sys.stderr)
         return 2
 
-    report = audit_target(args.target)
+    report = audit_target(args.target, with_external=args.with_external)
     if args.as_json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:

@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional comma-separated types filter (CON,DEC,FCT,HYP,SESSION)",
     )
     parser.add_argument("--top", type=int, default=8, help="Max top hits to return (default: 8)")
-    parser.add_argument("--hops", type=int, default=1, help="Graph expansion hops (0 or 1, default: 1)")
+    parser.add_argument("--hops", type=int, default=1, help="Graph expansion hops (0, 1, or 2; default: 1)")
     parser.add_argument(
         "--include-content",
         action="store_true",
@@ -100,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
             workspace=args.workspace.resolve(),
             query=args.query,
             top_k=args.top,
-            hops=max(0, min(1, args.hops)),
+            hops=max(0, min(2, args.hops)),
             track=args.track,
             types=type_set,
             tag_filter=args.tag,

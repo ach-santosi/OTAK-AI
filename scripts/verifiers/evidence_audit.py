@@ -12,9 +12,13 @@ Pure Python standard library.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import re
+import socket
 import sys
+import urllib.error
+import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,14 +37,60 @@ STRUCTURED_REF_PATTERNS = (
     re.compile(r"\b(?:rfc\s*[0-9]+|iso\s*[0-9]+|nist|owasp|doi:10\.[0-9]+|pr\s*#[0-9]+|run\s*#[0-9]+|commit\s+[0-9a-f]{7,})\b", re.I),
     re.compile(r"(?:^|[\s(`])[\w./-]+\.(?:py|md|json|yml|yaml|pdf)\b", re.I),
 )
+RE_HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
-def _is_valid_http_url(text: str) -> bool:
+def _extract_first_http_url(text: str) -> str | None:
     for token in re.findall(r"https?://[^\s)\]>\"']+", text, flags=re.I):
         parsed = urlparse(token)
         if parsed.scheme in {"http", "https"} and parsed.netloc and ("." in parsed.netloc or parsed.netloc == "localhost"):
-            return True
-    return False
+            return token
+    return None
+
+
+def _is_valid_http_url(text: str) -> bool:
+    return _extract_first_http_url(text) is not None
+
+
+def _is_public_host(hostname: str) -> bool:
+    """SSRF guard: reject loopback, private, link-local, multicast, or reserved IPs."""
+    if not hostname or hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
+        return False
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return True
+
+
+def _verify_url_live(url: str, timeout: float = 5.0) -> dict[str, Any]:
+    """Perform SSRF-guarded bounded HTTP check on a cited URL (opt-in via --verify-urls)."""
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if parsed.scheme not in {"http", "https"} or not _is_public_host(host):
+        return {"url": url, "status": "BLOCKED_NON_PUBLIC_HOST", "http_code": None, "title": ""}
+    req = urllib.request.Request(url, headers={"User-Agent": "OTAK-AI-EvidenceAudit/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (scheme & public IP verified above)
+            code = int(getattr(resp, "status", 200))
+            body = resp.read(32768).decode("utf-8", errors="ignore")
+            m = RE_HTML_TITLE.search(body)
+            title = " ".join(m.group(1).split())[:120] if m else ""
+            return {"url": url, "status": "REACHABLE" if 200 <= code < 400 else "HTTP_ERROR", "http_code": code, "title": title}
+    except urllib.error.HTTPError as exc:
+        return {"url": url, "status": "HTTP_ERROR", "http_code": int(exc.code), "title": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"url": url, "status": f"UNREACHABLE ({type(exc).__name__})", "http_code": None, "title": ""}
 
 
 def _classify_source_format(source: str) -> str:
@@ -75,7 +125,12 @@ def _parse_iso(value: Any) -> date | None:
         return None
 
 
-def audit_evidence(workspace: Path, reference_date: date | None = None, warn_days: int = 14) -> dict[str, Any]:
+def audit_evidence(
+    workspace: Path,
+    reference_date: date | None = None,
+    warn_days: int = 14,
+    verify_urls: bool = False,
+) -> dict[str, Any]:
     """Audit facts.json & decisions.json hygiene.
 
     TTL boundary semantics (R-01): expiry_date = verified_at + timedelta(days=ttl_days) is INCLUSIVE
@@ -103,6 +158,7 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
     invalid_verified_meta: list[dict[str, str]] = []
     non_primary_hints: list[dict[str, str]] = []
     source_classifications: dict[str, str] = {}
+    url_checks: list[dict[str, Any]] = []
     missing_tags: list[str] = []
 
     for item in facts:
@@ -121,6 +177,12 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
                 weak_sources.append({"id": fid, "source": source, "classification": src_class})
             elif src_class == "UNCLASSIFIED":
                 non_primary_hints.append({"id": fid, "source": source, "classification": src_class})
+            elif verify_urls and src_class == "URL_FORMAT_ONLY":
+                url = _extract_first_http_url(source)
+                if url:
+                    chk = _verify_url_live(url)
+                    chk["id"] = fid
+                    url_checks.append(chk)
 
             vat = _parse_iso(item.get("verified_at"))
             ttl = item.get("ttl_days")
@@ -140,9 +202,11 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
     total_items = len(facts) + len(decisions)
     tag_coverage_pct = round((total_tagged / total_items) * 100.0, 1) if total_items else 100.0
 
-    critical_issues = len(weak_sources) + len(invalid_verified_meta)
-    medium_issues = len(expired) + len(non_primary_hints)
-    verdict = "LOLOS" if critical_issues == 0 and len(expired) == 0 else (
+    dead_urls = [c for c in url_checks if c["status"] != "REACHABLE"]
+    blocked_urls = [c for c in url_checks if c["status"] == "BLOCKED_NON_PUBLIC_HOST"]
+    critical_issues = len(weak_sources) + len(invalid_verified_meta) + len(blocked_urls)
+    medium_issues = len(expired) + len(non_primary_hints) + (len(dead_urls) - len(blocked_urls))
+    verdict = "LOLOS" if critical_issues == 0 and len(expired) == 0 and len(dead_urls) == 0 else (
         "PERLU REVISI" if critical_issues > 0 else "PERLU REFRESH_TTL"
     )
 
@@ -150,6 +214,7 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
         "verifier": "evidence_audit",
         "as_of_date": ref_date.isoformat(),
         "warn_days": warn_days,
+        "verify_urls": verify_urls,
         "ttl_semantics": "inclusive_on_expiry_date (expired when verified_at + ttl_days < as_of_date)",
         "classification_note": (
             "Source classification is heuristic format hygiene only (URL_FORMAT_ONLY / STRUCTURED_REF / "
@@ -164,9 +229,12 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
             "weak_verified_sources": len(weak_sources),
             "invalid_verified_metadata": len(invalid_verified_meta),
             "unclassified_source_warnings": len(non_primary_hints),
+            "urls_checked": len(url_checks),
+            "dead_or_blocked_urls": len(dead_urls),
             "tag_coverage_pct": tag_coverage_pct,
         },
         "source_classifications": source_classifications,
+        "url_checks": url_checks,
         "expired_ids": sorted(expired),
         "expiring_soon_ids": sorted(expiring_soon),
         "weak_sources": weak_sources,
@@ -187,6 +255,8 @@ def _format_human(report: dict[str, Any]) -> str:
         f"- Keterlacakan Retrieval (tags): {s['tag_coverage_pct']}%",
         "- Catatan: Klasifikasi sumber bersifat heuristik format (URL tidak otomatis membuktikan kebenaran faktual).",
     ]
+    if report.get("verify_urls"):
+        lines.append(f"- Live URL Check: {s['urls_checked']} diperiksa | {s['dead_or_blocked_urls']} mati/diblokir")
     if report["weak_sources"]:
         lines.append("- [KRITIS] Sumber lemah/terlarang pada fakta verified: " + ", ".join(x["id"] for x in report["weak_sources"]))
     if report.get("invalid_verified_metadata"):
@@ -209,12 +279,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", type=Path, required=True, help="Path to user repo-proyek root")
     parser.add_argument("--as-of", type=str, default=None, help="Optional YYYY-MM-DD reference date")
     parser.add_argument("--warn-days", type=int, default=14, help="Days threshold for expiring_soon warnings")
+    parser.add_argument(
+        "--verify-urls",
+        action="store_true",
+        help="Opt-in live HTTP reachability check on public http(s) URLs (SSRF-guarded, offline by default)",
+    )
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output structured JSON")
     args = parser.parse_args(argv)
 
     ref_date = date.fromisoformat(args.as_of) if args.as_of else None
     try:
-        report = audit_evidence(args.workspace, reference_date=ref_date, warn_days=args.warn_days)
+        report = audit_evidence(
+            args.workspace,
+            reference_date=ref_date,
+            warn_days=args.warn_days,
+            verify_urls=args.verify_urls,
+        )
     except FileNotFoundError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

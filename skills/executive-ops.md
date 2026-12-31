@@ -19,6 +19,7 @@
 3. **Ekstraksi Rapat & Tindak Lanjut:** Setiap ringkasan rapat wajib berisi hanya 4 hal: **Keputusan**, **Aksi (Pemilik + Tenggat)**, **Blokir/Risiko**, dan **Pertanyaan Terbuka**.
 4. **Protokol `HANDOVER` & Sesi Panjang:** Jika percakapan mendekati ~15+ balasan, mulai berulang, atau pengguna mengetik `HANDOVER`: hentikan pembahasan baru, rangkum capaian terverifikasi, item terbuka, dan tepat 1 langkah pertama untuk sesi berikutnya, lalu siapkan delta `archive` + `track_state`.
 5. **Eskalasi Tier Otomatis:** Jika tugas harian ternyata memuat keputusan berisiko tinggi atau klaim teknis/bisnis kritis, sarankan naik ke **Tier 2** atau **Tier 3** daripada memaksakan jawaban cepat Tier 1.
+6. **Playbook Spesialis (L2) & Verifier (L3):** Untuk triase harian/dikte panjang atau `HANDOVER` lintas perangkat, muat `skills/executive-ops/playbooks/executive-triage-handoff.md` dan jalankan `scripts/verifiers/claim_citation_linter.py --input <triage.md> --mode triage`.
 
 ## 3. Gerbang Anti-Sycophancy & Anti-Putar
 - **Alur Wajib `Klaim → Verifikasi → Putusan`:**

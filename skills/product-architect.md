@@ -16,6 +16,7 @@
 3. **Peta Alur Pengguna & *Edge States*:** Rancang alur langkah demi langkah (target ≤ 3 langkah utama di layar kecil iPhone/iPad) lengkap dengan kondisi kosong (*empty state*), galat (*error state*), latensi/offline, dan jalur pemulihan (*fallback*).
 4. **Tulis Kriteria Penerimaan Terukur:** Setiap kebutuhan wajib dapat diuji biner (`Lulus` / `Gagal`) dalam format *Given / When / Then* atau daftar cek terverifikasi, tanpa kata kabur seperti *"mudah digunakan"* atau *"cepat"*.
 5. **Uji Beban Kognitif & Operasi:** Evaluasi berapa banyak klik, input teks, atau pemeliharaan manual yang dibebankan ke pengguna. Pangkas langkah birokrasi yang tidak menambah nilai inti.
+6. **Playbook Spesialis (L2) & Verifier (L3):** Untuk PRD/spesifikasi MVP siap bangun, muat `skills/product-architect/playbooks/prd-mvp-spec.md` dan jalankan `scripts/verifiers/claim_citation_linter.py --input <prd.md> --mode prd`.
 
 ## 3. Gerbang Anti-Sycophancy & Anti-Putar
 - **Alur Wajib `Klaim → Verifikasi → Putusan`:**

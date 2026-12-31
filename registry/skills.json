@@ -119,7 +119,23 @@
         "critical-auditor"
       ],
       "conflicts_with": [],
-      "requires_external_verification": false
+      "requires_external_verification": false,
+      "playbooks": [
+        {
+          "id": "prd-mvp-spec",
+          "file": "skills/product-architect/playbooks/prd-mvp-spec.md",
+          "summary": "Spesifikasi PRD/MVP mobile-first (3-tap budget), Scope Lock ketat, edge cases, dan linter kelengkapan L3.",
+          "triggers": [
+            "PRD",
+            "MVP",
+            "spesifikasi fitur",
+            "user flow",
+            "acceptance criteria",
+            "scope cut"
+          ],
+          "verifier": "scripts/verifiers/claim_citation_linter.py"
+        }
+      ]
     },
     {
       "id": "systems-engineer",
@@ -229,7 +245,23 @@
       "conflicts_with": [
         "critical-auditor"
       ],
-      "requires_external_verification": false
+      "requires_external_verification": false,
+      "playbooks": [
+        {
+          "id": "executive-triage-handoff",
+          "file": "skills/executive-ops/playbooks/executive-triage-handoff.md",
+          "summary": "Triase dikte/tugas mobile-first (batas keras <=3 P0), pemisahan Parkir Ide, dan protokol HANDOVER lintas sesi.",
+          "triggers": [
+            "triase",
+            "prioritas harian",
+            "dikte",
+            "rapat",
+            "handover",
+            "P0"
+          ],
+          "verifier": "scripts/verifiers/claim_citation_linter.py"
+        }
+      ]
     },
     {
       "id": "writing-comms",
@@ -253,7 +285,23 @@
       "conflicts_with": [
         "critical-auditor"
       ],
-      "requires_external_verification": false
+      "requires_external_verification": false,
+      "playbooks": [
+        {
+          "id": "evidence-backed-writing",
+          "file": "skills/writing-comms/playbooks/evidence-backed-writing.md",
+          "summary": "Penulisan BLUF berbasis bukti, pengungkapan batasan jujur, dan linter anti-hype / klaim angka tanpa sumber.",
+          "triggers": [
+            "release notes",
+            "README",
+            "pitch",
+            "proposal",
+            "memo",
+            "artikel teknis"
+          ],
+          "verifier": "scripts/verifiers/claim_citation_linter.py"
+        }
+      ]
     }
   ]
 }
