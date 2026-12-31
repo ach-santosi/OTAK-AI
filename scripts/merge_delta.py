@@ -45,6 +45,17 @@ def _serialize_json(data: Any) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+ALLOWED_WAL_EXACT_PATHS = frozenset({"DASHBOARD.md", "LESSONS.md"})
+ALLOWED_WAL_PREFIXES = (".ai/memory/", ".ai/sessions/", "tracks/")
+
+
+def _is_allowed_wal_write_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/")
+    if norm in ALLOWED_WAL_EXACT_PATHS:
+        return True
+    return any(norm.startswith(prefix) for prefix in ALLOWED_WAL_PREFIXES)
+
+
 def _resolve_workspace_path(workspace_root: Path, rel_path: str) -> Path:
     if not isinstance(rel_path, str) or not rel_path or Path(rel_path).is_absolute():
         raise ValueError(f"Invalid relative path in merge transaction journal: {rel_path!r}")
@@ -75,6 +86,8 @@ def _apply_commit_journal(workspace: Path, journal_path: Path) -> list[str]:
     for rel_path, content in writes.items():
         if not isinstance(content, str):
             raise ValueError(f"Non-string file content in journal for {rel_path!r}")
+        if not _is_allowed_wal_write_path(rel_path):
+            raise ValueError(f"Disallowed write target in merge transaction journal: {rel_path!r}")
         target_path = _resolve_workspace_path(workspace_root, rel_path)
         atomic_write_text(target_path, content)
 

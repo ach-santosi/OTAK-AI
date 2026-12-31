@@ -2,12 +2,13 @@ name: OTAK-AI Behavioral Evals (Promptfoo — Isolated Pre-Release Gate)
 
 # SECURITY: Never trigger on pull_request or pull_request_target so untrusted fork PRs
 # cannot access LLM API secrets or execute arbitrary eval configs.
-# PRE-RELEASE GATE: Run via workflow_dispatch on the target release commit BEFORE tagging v1.0.0 / v1.
+# PRE-RELEASE GATE: Run manually via workflow_dispatch on the target release commit when LLM API keys are configured.
+# Tag pushes do not auto-trigger this workflow so zero-API-key releases never produce false-red runs.
 on:
   workflow_dispatch:
     inputs:
       suite:
-        description: "Eval suite to run (all, anti-sycophancy, anti-loop, compaction, routing)"
+        description: "Eval suite to run (all, anti-sycophancy, anti-loop, compaction, routing, specialist-depth)"
         required: false
         default: "all"
         type: choice
@@ -17,6 +18,7 @@ on:
           - anti-loop
           - compaction
           - routing
+          - specialist-depth
       openai_model:
         description: "OpenAI model ID when OPENAI_API_KEY is set (default: gpt-6-luna)"
         required: false
@@ -27,9 +29,6 @@ on:
         required: false
         default: "claude-sonnet-5-6"
         type: string
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read
@@ -39,7 +38,7 @@ env:
 
 jobs:
   promptfoo-eval:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout OTAK-AI

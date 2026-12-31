@@ -18,6 +18,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 FORBIDDEN_VERIFIED_SOURCES = frozenset({"user_opinion", "user_unverified_claim", "assumption", ""})
 WEAK_SOURCE_PATTERNS = (
@@ -27,12 +28,42 @@ WEAK_SOURCE_PATTERNS = (
     ),
     re.compile(r"^(?:chat|diskusi|obrolan|ingatan)$", re.I),
 )
-PRIMARY_SOURCE_HINTS = (
-    re.compile(r"https?://", re.I),
+STRUCTURED_REF_PATTERNS = (
     re.compile(r"\barxiv:[0-9]{4}\.[0-9]+", re.I),
-    re.compile(r"\b(?:rfc|iso|nist|owasp|doi|sha|run\s*#|pr\s*#|commit|test|docs|spec)\b", re.I),
-    re.compile(r"\.(?:py|md|json|yml|yaml|pdf)\b", re.I),
+    re.compile(r"\b(?:rfc\s*[0-9]+|iso\s*[0-9]+|nist|owasp|doi:10\.[0-9]+|pr\s*#[0-9]+|run\s*#[0-9]+|commit\s+[0-9a-f]{7,})\b", re.I),
+    re.compile(r"(?:^|[\s(`])[\w./-]+\.(?:py|md|json|yml|yaml|pdf)\b", re.I),
 )
+
+
+def _is_valid_http_url(text: str) -> bool:
+    for token in re.findall(r"https?://[^\s)\]>\"']+", text, flags=re.I):
+        parsed = urlparse(token)
+        if parsed.scheme in {"http", "https"} and parsed.netloc and ("." in parsed.netloc or parsed.netloc == "localhost"):
+            return True
+    return False
+
+
+def _classify_source_format(source: str) -> str:
+    """Heuristic format classifier for citation hygiene (NOT semantic truth verification).
+
+    Returns one of:
+    - 'FORBIDDEN': opinion/rumor/empty source forbidden for verified facts (Anti-MIST)
+    - 'URL_FORMAT_ONLY': syntactically valid http(s) URL (content/authority still requires human/agent check)
+    - 'STRUCTURED_REF': explicit arXiv/RFC/PR/Run/commit/file reference
+    - 'UNCLASSIFIED': free-text source without recognizable structured citation marker
+    """
+    clean = source.strip()
+    if (
+        not clean
+        or clean.lower() in FORBIDDEN_VERIFIED_SOURCES
+        or any(p.search(clean) for p in WEAK_SOURCE_PATTERNS)
+    ):
+        return "FORBIDDEN"
+    if _is_valid_http_url(clean):
+        return "URL_FORMAT_ONLY"
+    if any(p.search(clean) for p in STRUCTURED_REF_PATTERNS):
+        return "STRUCTURED_REF"
+    return "UNCLASSIFIED"
 
 
 def _parse_iso(value: Any) -> date | None:
@@ -45,6 +76,11 @@ def _parse_iso(value: Any) -> date | None:
 
 
 def audit_evidence(workspace: Path, reference_date: date | None = None, warn_days: int = 14) -> dict[str, Any]:
+    """Audit facts.json & decisions.json hygiene.
+
+    TTL boundary semantics (R-01): expiry_date = verified_at + timedelta(days=ttl_days) is INCLUSIVE
+    as the last valid day; a fact becomes expired strictly after expiry_date (`expiry_date < reference_date`).
+    """
     workspace = workspace.resolve()
     facts_path = workspace / ".ai" / "memory" / "facts.json"
     decisions_path = workspace / ".ai" / "memory" / "decisions.json"
@@ -66,6 +102,7 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
     weak_sources: list[dict[str, str]] = []
     invalid_verified_meta: list[dict[str, str]] = []
     non_primary_hints: list[dict[str, str]] = []
+    source_classifications: dict[str, str] = {}
     missing_tags: list[str] = []
 
     for item in facts:
@@ -78,14 +115,12 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
 
         source = str(item.get("source", "")).strip()
         if status == "verified":
-            if (
-                not source
-                or source.lower() in FORBIDDEN_VERIFIED_SOURCES
-                or any(p.search(source) for p in WEAK_SOURCE_PATTERNS)
-            ):
-                weak_sources.append({"id": fid, "source": source})
-            elif not any(p.search(source) for p in PRIMARY_SOURCE_HINTS):
-                non_primary_hints.append({"id": fid, "source": source})
+            src_class = _classify_source_format(source)
+            source_classifications[fid] = src_class
+            if src_class == "FORBIDDEN":
+                weak_sources.append({"id": fid, "source": source, "classification": src_class})
+            elif src_class == "UNCLASSIFIED":
+                non_primary_hints.append({"id": fid, "source": source, "classification": src_class})
 
             vat = _parse_iso(item.get("verified_at"))
             ttl = item.get("ttl_days")
@@ -115,6 +150,11 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
         "verifier": "evidence_audit",
         "as_of_date": ref_date.isoformat(),
         "warn_days": warn_days,
+        "ttl_semantics": "inclusive_on_expiry_date (expired when verified_at + ttl_days < as_of_date)",
+        "classification_note": (
+            "Source classification is heuristic format hygiene only (URL_FORMAT_ONLY / STRUCTURED_REF / "
+            "UNCLASSIFIED / FORBIDDEN); presence of a URL does NOT verify factual authority."
+        ),
         "verdict": verdict,
         "summary": {
             **counts,
@@ -123,9 +163,10 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
             "expiring_soon_facts": len(expiring_soon),
             "weak_verified_sources": len(weak_sources),
             "invalid_verified_metadata": len(invalid_verified_meta),
-            "non_primary_source_warnings": len(non_primary_hints),
+            "unclassified_source_warnings": len(non_primary_hints),
             "tag_coverage_pct": tag_coverage_pct,
         },
+        "source_classifications": source_classifications,
         "expired_ids": sorted(expired),
         "expiring_soon_ids": sorted(expiring_soon),
         "weak_sources": weak_sources,
@@ -142,8 +183,9 @@ def _format_human(report: dict[str, Any]) -> str:
     lines = [
         f"VERIFIER: evidence_audit ({report['as_of_date']}) | Verdict: {report['verdict']}",
         f"- Fakta: {s['verified']} verified | {s['hypothesis']} hypothesis | {s['refuted']} refuted",
-        f"- Kesehatan TTL: {s['expired_facts']} expired | {s['expiring_soon_facts']} expiring <={warn_days}d",
+        f"- Kesehatan TTL (inklusif di tgl expiry): {s['expired_facts']} expired | {s['expiring_soon_facts']} expiring <={warn_days}d",
         f"- Keterlacakan Retrieval (tags): {s['tag_coverage_pct']}%",
+        "- Catatan: Klasifikasi sumber bersifat heuristik format (URL tidak otomatis membuktikan kebenaran faktual).",
     ]
     if report["weak_sources"]:
         lines.append("- [KRITIS] Sumber lemah/terlarang pada fakta verified: " + ", ".join(x["id"] for x in report["weak_sources"]))

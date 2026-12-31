@@ -37,5 +37,8 @@ jobs:
       - name: Validate shipped user-workspace template
         run: python3 scripts/validate_workspace.py --workspace templates/user-workspace
 
+      - name: Run L3 static security & hygiene verifier
+        run: python3 scripts/verifiers/security_hygiene_audit.py --target .
+
       - name: Run deterministic unit tests
         run: python3 -m unittest discover -s tests -p "test_*.py" -v

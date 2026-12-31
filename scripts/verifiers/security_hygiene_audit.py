@@ -55,8 +55,13 @@ def _get_call_name(node: ast.AST) -> str:
     return ""
 
 
-def _build_import_alias_map(tree: ast.AST) -> dict[str, str]:
-    """Map local imported/aliased identifiers to their canonical dotted module/symbol path."""
+def _build_symbol_alias_map(tree: ast.AST) -> dict[str, str]:
+    """Map local imported AND assigned/chained identifiers to canonical dotted symbol paths.
+
+    Static limitation: tracks intraprocedural direct imports and simple name/attribute
+    reassignments (e.g. `f = eval; g = f; g(x)` or `s = subprocess.run; s(..., shell=True)`),
+    not arbitrary dynamic getattr/metaprogramming or interprocedural dataflow.
+    """
     aliases: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -70,6 +75,31 @@ def _build_import_alias_map(tree: ast.AST) -> dict[str, str]:
                     continue
                 local = alias.asname or alias.name
                 aliases[local] = f"{mod}.{alias.name}" if mod else alias.name
+
+    # Collect simple assignments (a = b, a = mod.fn, a: Any = b) and resolve chained aliases iteratively
+    raw_assigns: list[tuple[str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            rhs_name = _get_call_name(node.value)
+            if not rhs_name:
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    raw_assigns.append((target.id, rhs_name))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None and isinstance(node.target, ast.Name):
+            rhs_name = _get_call_name(node.value)
+            if rhs_name:
+                raw_assigns.append((node.target.id, rhs_name))
+
+    for _ in range(4):
+        changed = False
+        for lhs, rhs in raw_assigns:
+            resolved = _resolve_call_name(rhs, aliases)
+            if resolved and aliases.get(lhs) != resolved:
+                aliases[lhs] = resolved
+                changed = True
+        if not changed:
+            break
     return aliases
 
 
@@ -100,7 +130,7 @@ def _scan_python_ast(path: Path, rel: str, text: str) -> list[dict[str, Any]]:
         )
         return findings
 
-    aliases = _build_import_alias_map(tree)
+    aliases = _build_symbol_alias_map(tree)
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -329,6 +359,10 @@ def audit_target(target: Path, ignore_paths: set[str] | None = None) -> dict[str
         "files_scanned": files_scanned,
         "verdict": verdict,
         "counts": counts,
+        "static_limitations": (
+            "Pure-stdlib static baseline (AST import/assignment alias tracking + indentation-aware GHA run-block scan); "
+            "does not replace full YAML/DAST or interprocedural taint analysis."
+        ),
         "findings": findings,
     }
 
