@@ -1,0 +1,41 @@
+name: OTAK-AI Brain CI (Deterministic)
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brain-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout OTAK-AI
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify compiled CORE_BUNDLE.md is in sync
+        run: python3 scripts/build_brain.py --check
+
+      - name: Validate public brain integrity, skills, schemas, template, & secrets
+        run: python3 scripts/validate_brain.py
+
+      - name: Validate shipped user-workspace template
+        run: python3 scripts/validate_workspace.py --workspace templates/user-workspace
+
+      - name: Run deterministic unit tests
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v

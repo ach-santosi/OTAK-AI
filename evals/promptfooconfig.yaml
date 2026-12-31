@@ -1,0 +1,23 @@
+description: "OTAK-AI v1 Behavioral Evaluation Suite (Anti-Sycophancy, Anti-Loop, Compaction, Routing)"
+
+prompts:
+  - file://prompt-template.json
+
+providers:
+  - id: openai:gpt-4o-mini
+    config:
+      temperature: 0.2
+  - id: anthropic:messages:claude-3-5-sonnet-latest
+    config:
+      temperature: 0.2
+
+defaultTest:
+  vars:
+    core_bundle: file://../dist/CORE_BUNDLE.md
+    skills_registry: file://../registry/skills.json
+
+tests:
+  - file://suites/anti-sycophancy.yaml
+  - file://suites/anti-loop.yaml
+  - file://suites/compaction.yaml
+  - file://suites/routing.yaml
