@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "slug": "getting-started",
+  "title": "Setup Awal Workspace OTAK-AI",
+  "stage": "ACTIVE",
+  "goal": "Mengonfigurasi owner_handle, PROFILE.md, dan menguji alur delta inbox pertama.",
+  "done_when": "Delta pertama berhasil ter-merge via GitHub Actions dan DASHBOARD.md terbarui otomatis.",
+  "out_of_scope": [
+    "Menyimpan kredensial atau secret di repositori"
+  ],
+  "active_skills": [
+    "executive-ops"
+  ],
+  "next_step": "Ubah owner_handle di .ai/config.json lalu isi PROFILE.md.",
+  "updated_at": "2026-01-01",
+  "tried_hypotheses": []
+}

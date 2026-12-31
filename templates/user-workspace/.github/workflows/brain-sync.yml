@@ -1,0 +1,30 @@
+name: OTAK-AI Memory Sync
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".ai/inbox/*.json"
+      - ".ai/config.json"
+      - ".ai/memory/constraints.json"
+      - ".ai/memory/decisions.json"
+      - ".ai/memory/facts.json"
+      - "tracks/**/state.json"
+      - "!.ai/inbox/processed/**"
+      - "!DASHBOARD.md"
+      - "!.ai/memory/index.json"
+  workflow_dispatch:
+
+concurrency:
+  group: memory-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    uses: ach-santosi/OTAK-AI/.github/workflows/rw-memory-sync.yml@v1
+    with:
+      brain_ref: v1
