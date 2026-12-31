@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Deterministic integrity & security validator for the public OTAK-AI repository."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+from build_brain import MAX_BUNDLE_BYTES, compile_bundle
+
+MAX_AGENTS_BYTES = 24000
+MAX_BOOTSTRAP_CHARS = 1800
+
+REQUIRED_SCHEMAS = (
+    "config.schema.json",
+    "constraints.schema.json",
+    "decisions.schema.json",
+    "facts.schema.json",
+    "delta.schema.json",
+    "track-state.schema.json",
+)
+
+SECRET_PATTERNS = (
+    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+)
+
+
+def extract_fenced_markdown(text: str) -> str | None:
+    match = re.search(r"```markdown\n(.*?)\n```", text, flags=re.DOTALL)
+    return match.group(1) if match else None
+
+
+def validate_brain(root: Path, require_skill_files: bool = False) -> list[str]:
+    errors: list[str] = []
+
+    # 1. AGENTS.md size limit (Antigravity 24 KB hard cap)
+    agents_path = root / "AGENTS.md"
+    if not agents_path.is_file():
+        errors.append("Missing AGENTS.md at repository root.")
+    else:
+        agents_bytes = len(agents_path.read_bytes())
+        if agents_bytes > MAX_AGENTS_BYTES:
+            errors.append(f"AGENTS.md is {agents_bytes} bytes (limit: {MAX_AGENTS_BYTES} bytes).")
+
+    # 2. Compiled dist/CORE_BUNDLE.md sync & size check
+    try:
+        expected_bundle = compile_bundle(root)
+        bundle_bytes = len(expected_bundle.encode("utf-8"))
+        if bundle_bytes > MAX_BUNDLE_BYTES:
+            errors.append(f"Compiled CORE_BUNDLE.md is {bundle_bytes} bytes (limit: {MAX_BUNDLE_BYTES} bytes).")
+        bundle_path = root / "dist" / "CORE_BUNDLE.md"
+        if not bundle_path.is_file():
+            errors.append("Missing dist/CORE_BUNDLE.md. Run scripts/build_brain.py.")
+        elif bundle_path.read_text(encoding="utf-8") != expected_bundle:
+            errors.append("dist/CORE_BUNDLE.md is out of sync with core/*.md.")
+    except FileNotFoundError as exc:
+        errors.append(str(exc))
+
+    # 3. Bootstrap Project Instruction length check (<= 1,800 chars, well under ChatGPT 8,000 limit)
+    bootstrap_path = root / "bootstrap" / "project-instruction.md"
+    if not bootstrap_path.is_file():
+        errors.append("Missing bootstrap/project-instruction.md.")
+    else:
+        block = extract_fenced_markdown(bootstrap_path.read_text(encoding="utf-8"))
+        if block is None:
+            errors.append("bootstrap/project-instruction.md must contain a ```markdown fenced block.")
+        elif len(block) > MAX_BOOTSTRAP_CHARS:
+            errors.append(
+                f"bootstrap/project-instruction.md copy block is {len(block)} chars (limit: {MAX_BOOTSTRAP_CHARS})."
+            )
+
+    # 4. registry/skills.json validation & CoSA symmetric conflict check
+    skills_registry_path = root / "registry" / "skills.json"
+    if not skills_registry_path.is_file():
+        errors.append("Missing registry/skills.json.")
+    else:
+        try:
+            reg = json.loads(skills_registry_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f"Invalid JSON in registry/skills.json: {exc}")
+            reg = None
+
+        if isinstance(reg, dict):
+            skills = reg.get("skills", [])
+            if not isinstance(skills, list) or not skills:
+                errors.append("registry/skills.json must define a non-empty 'skills' list.")
+            else:
+                ids = [s.get("id") for s in skills if isinstance(s, dict)]
+                if len(ids) != len(set(ids)):
+                    errors.append("Duplicate skill IDs found in registry/skills.json.")
+                skill_map = {s["id"]: s for s in skills if isinstance(s, dict) and "id" in s}
+
+                for sid, skill in skill_map.items():
+                    for field in ("name", "file", "summary", "triggers", "default_tier", "composable_with", "conflicts_with"):
+                        if field not in skill:
+                            errors.append(f"Skill '{sid}' missing required field '{field}'.")
+                    if skill.get("default_tier") not in (1, 2, 3):
+                        errors.append(f"Skill '{sid}' has invalid default_tier: {skill.get('default_tier')}.")
+
+                    composable = set(skill.get("composable_with", []))
+                    conflicts = set(skill.get("conflicts_with", []))
+                    overlap = composable & conflicts
+                    if overlap:
+                        errors.append(f"Skill '{sid}' lists {sorted(overlap)} in both composable_with and conflicts_with.")
+
+                    for ref in composable | conflicts:
+                        if ref == sid:
+                            errors.append(f"Skill '{sid}' cannot reference itself in composable_with/conflicts_with.")
+                        elif ref not in skill_map:
+                            errors.append(f"Skill '{sid}' references unknown skill '{ref}'.")
+
+                    # Enforce symmetry for conflicts_with
+                    for cid in conflicts:
+                        if cid in skill_map and sid not in skill_map[cid].get("conflicts_with", []):
+                            errors.append(
+                                f"Asymmetric conflict: '{sid}' conflicts_with '{cid}', but '{cid}' does not list '{sid}'."
+                            )
+
+                    if require_skill_files:
+                        skill_file = root / skill["file"]
+                        if not skill_file.is_file():
+                            errors.append(f"Missing skill file for '{sid}': {skill['file']}")
+
+    # 5. JSON Schemas presence & valid JSON
+    schemas_dir = root / "registry" / "schemas"
+    for schema_name in REQUIRED_SCHEMAS:
+        schema_path = schemas_dir / schema_name
+        if not schema_path.is_file():
+            errors.append(f"Missing schema file: registry/schemas/{schema_name}")
+            continue
+        try:
+            data = json.loads(schema_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or "$schema" not in data:
+                errors.append(f"Schema {schema_name} must be a JSON object with '$schema'.")
+        except json.JSONDecodeError as exc:
+            errors.append(f"Invalid JSON in registry/schemas/{schema_name}: {exc}")
+
+    # 6. Public-repo secret scan across text files
+    for path in root.rglob("*"):
+        if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+            continue
+        if path.suffix in {".png", ".jpg", ".jpeg", ".webp", ".pdf", ".pyc"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        rel = path.relative_to(root)
+        # Skip scanning regex literals inside validate_brain.py itself
+        if rel == Path("scripts/validate_brain.py"):
+            continue
+        for pattern in SECRET_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"Potential secret detected in {rel} (pattern: {pattern.pattern}).")
+
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Validate OTAK-AI repository integrity")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--require-skill-files", action="store_true", help="Fail if skills/*.md files do not exist yet")
+    args = parser.parse_args(argv)
+
+    errors = validate_brain(args.root.resolve(), require_skill_files=args.require_skill_files)
+    if errors:
+        for err in errors:
+            print(f"FAIL: {err}", file=sys.stderr)
+        return 1
+    print("PASS: All OTAK-AI brain validations succeeded.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

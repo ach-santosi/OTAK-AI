@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OTAK-AI Hard Constraints Memory (Type 1 - Verbatim)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "items"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "scope", "rule", "status", "immutable_verbatim", "created_at"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^CON-[0-9]{3,}$" },
+          "scope": { "type": "string", "minLength": 1 },
+          "rule": { "type": "string", "minLength": 5 },
+          "status": { "type": "string", "enum": ["active", "revoked"] },
+          "immutable_verbatim": { "type": "boolean", "const": true },
+          "created_at": { "type": "string", "minLength": 10 },
+          "revoked_at": { "type": "string", "minLength": 10 },
+          "revoked_reason": { "type": "string", "minLength": 3 }
+        },
+        "if": { "properties": { "status": { "const": "revoked" } } },
+        "then": { "required": ["revoked_at", "revoked_reason"] }
+      }
+    }
+  }
+}
