@@ -91,7 +91,8 @@ def _build_symbol_alias_map(tree: ast.AST) -> dict[str, str]:
             if rhs_name:
                 raw_assigns.append((node.target.id, rhs_name))
 
-    for _ in range(4):
+    max_iters = min(max(len(raw_assigns) + 1, 1), 128)
+    for _ in range(max_iters):
         changed = False
         for lhs, rhs in raw_assigns:
             resolved = _resolve_call_name(rhs, aliases)
