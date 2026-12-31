@@ -999,6 +999,99 @@ class TestLargeScaleRetrievalAndSpecialists(unittest.TestCase):
             self.assertEqual(rep["verdict"], "PERLU REVISI")
             self.assertIn("PY_DYNAMIC_EXEC", {f["rule"] for f in rep["findings"]})
 
+    def test_s05_parent_symlink_redirection_in_workspace_blocked_for_writes_moves_unlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_workspace(tmp)
+            orig_dashboard = (ws / "DASHBOARD.md").read_text(encoding="utf-8")
+
+            # Redirect .ai to another directory INSIDE the workspace (in-workspace parent symlink attack)
+            redirected = ws / "redirected_ai"
+            (redirected / "memory").mkdir(parents=True)
+            (redirected / "inbox" / "processed").mkdir(parents=True)
+            (redirected / "inbox" / "d1.json").write_text("{\"keep\": true}\n", encoding="utf-8")
+            (redirected / "inbox" / "dup.json").write_text("{\"keep\": true}\n", encoding="utf-8")
+
+            shutil.rmtree(ws / ".ai")
+            (ws / ".ai").symlink_to(redirected)
+
+            journal = Path(tmp) / "external-journal.json"
+
+            # 1. writes through symlinked parent .ai -> must fail up-front and write nothing
+            _write_json(
+                journal,
+                {
+                    "schema_version": "1.0",
+                    "status": "COMMITTING",
+                    "delta_ids": ["d1"],
+                    "writes": {
+                        "DASHBOARD.md": "# Should NOT be modified\n",
+                        ".ai/memory/facts.json": "{\"pwned\": true}\n",
+                    },
+                    "moves": [],
+                    "unlinks": [],
+                },
+            )
+            with self.assertRaises(ValueError):
+                merge_delta._apply_commit_journal(ws, journal)
+            self.assertFalse((redirected / "memory" / "facts.json").exists())
+            self.assertEqual((ws / "DASHBOARD.md").read_text(encoding="utf-8"), orig_dashboard)
+
+            # 2. moves through symlinked parent .ai -> must fail up-front and move nothing
+            _write_json(
+                journal,
+                {
+                    "schema_version": "1.0",
+                    "status": "COMMITTING",
+                    "delta_ids": ["d1"],
+                    "writes": {"DASHBOARD.md": "# Should NOT be modified\n"},
+                    "moves": [{"src": ".ai/inbox/d1.json", "dest": ".ai/inbox/processed/d1.json"}],
+                    "unlinks": [],
+                },
+            )
+            with self.assertRaises(ValueError):
+                merge_delta._apply_commit_journal(ws, journal)
+            self.assertTrue((redirected / "inbox" / "d1.json").is_file())
+            self.assertFalse((redirected / "inbox" / "processed" / "d1.json").exists())
+            self.assertEqual((ws / "DASHBOARD.md").read_text(encoding="utf-8"), orig_dashboard)
+
+            # 3. unlinks through symlinked parent .ai -> must fail up-front and unlink nothing
+            _write_json(
+                journal,
+                {
+                    "schema_version": "1.0",
+                    "status": "COMMITTING",
+                    "delta_ids": ["d1"],
+                    "writes": {"DASHBOARD.md": "# Should NOT be modified\n"},
+                    "moves": [],
+                    "unlinks": [".ai/inbox/dup.json"],
+                },
+            )
+            with self.assertRaises(ValueError):
+                merge_delta._apply_commit_journal(ws, journal)
+            self.assertTrue((redirected / "inbox" / "dup.json").is_file())
+            self.assertEqual((ws / "DASHBOARD.md").read_text(encoding="utf-8"), orig_dashboard)
+
+            # 4. symlinked tracks parent inside workspace -> must fail up-front
+            ws2 = Path(tmp) / "ws-tracks-sym"
+            shutil.copytree(TEMPLATE_DIR, ws2)
+            evil_tracks_target = ws2 / ".github" / "workflows"
+            shutil.rmtree(ws2 / "tracks")
+            (ws2 / "tracks").symlink_to(evil_tracks_target)
+            _write_json(
+                journal,
+                {
+                    "schema_version": "1.0",
+                    "status": "COMMITTING",
+                    "delta_ids": ["d2"],
+                    "writes": {"tracks/evil.yml": "pwned"},
+                    "moves": [],
+                    "unlinks": [],
+                },
+            )
+            with self.assertRaises(ValueError):
+                merge_delta._apply_commit_journal(ws2, journal)
+            self.assertFalse((evil_tracks_target / "evil.yml").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

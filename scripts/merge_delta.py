@@ -49,11 +49,23 @@ ALLOWED_WAL_WRITE_EXACT = ("DASHBOARD.md", "LESSONS.md")
 ALLOWED_WAL_WRITE_DIRS = (".ai/memory", ".ai/sessions", "tracks")
 
 
+def _assert_no_symlink_components(workspace_root: Path, parts: list[str], raw_label: str) -> Path:
+    """Walk every path component from workspace_root down to target and reject any symlink."""
+    curr = workspace_root
+    for part in parts:
+        curr = curr / part
+        if curr.is_symlink():
+            raise ValueError(
+                f"Symbolic link component '{part}' disallowed in merge transaction journal path: {raw_label!r}"
+            )
+    return curr
+
+
 def _resolve_workspace_path(workspace_root: Path, rel_path: str) -> tuple[Path, Path]:
     """Validate and resolve a strict relative path inside workspace_root.
 
     Rejects absolute paths, drive-qualified paths, backslashes/empty segments,
-    and any '.' or '..' traversal components before resolving.
+    any '.' or '..' traversal components, and any symlink on ANY ancestor or target component.
     Returns (unresolved_candidate, resolved_path).
     """
     if not isinstance(rel_path, str) or not rel_path:
@@ -65,9 +77,7 @@ def _resolve_workspace_path(workspace_root: Path, rel_path: str) -> tuple[Path, 
     if any(part in {"", ".", ".."} for part in parts):
         raise ValueError(f"Traversal or empty path segment disallowed in journal: {rel_path!r}")
 
-    candidate = workspace_root.joinpath(*parts)
-    if candidate.is_symlink():
-        raise ValueError(f"Symbolic link target disallowed in journal: {rel_path!r}")
+    candidate = _assert_no_symlink_components(workspace_root, parts, rel_path)
     resolved = candidate.resolve()
     try:
         resolved.relative_to(workspace_root)
@@ -84,20 +94,28 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def _resolve_allowed_dir(workspace_root: Path, dir_rel: str) -> Path:
+    """Resolve an allowed workspace directory ensuring NO ancestor or leaf component is a symlink."""
+    parts = dir_rel.split("/")
+    candidate = _assert_no_symlink_components(workspace_root, parts, dir_rel)
+    resolved = candidate.resolve()
+    if resolved != candidate or not _is_within(resolved, workspace_root):
+        raise ValueError(f"Allowed directory '{dir_rel}' resolves outside expected workspace location.")
+    return resolved
+
+
 def _resolve_allowed_wal_write(workspace_root: Path, rel_path: str) -> Path:
     """Resolve and verify a WAL write target against post-resolve file/directory allowlists."""
     _, resolved = _resolve_workspace_path(workspace_root, rel_path)
-    exact_allowed = {(workspace_root / name).resolve() for name in ALLOWED_WAL_WRITE_EXACT}
+    exact_allowed = {
+        _assert_no_symlink_components(workspace_root, [name], name).resolve()
+        for name in ALLOWED_WAL_WRITE_EXACT
+    }
     if resolved in exact_allowed:
         return resolved
 
     for dir_rel in ALLOWED_WAL_WRITE_DIRS:
-        dir_path = workspace_root / dir_rel
-        if dir_path.is_symlink():
-            raise ValueError(f"Disallowed symlinked target directory '{dir_rel}' in workspace.")
-        allowed_dir = dir_path.resolve()
-        if not _is_within(allowed_dir, workspace_root):
-            raise ValueError(f"Allowed directory '{dir_rel}' resolves outside workspace.")
+        allowed_dir = _resolve_allowed_dir(workspace_root, dir_rel)
         if resolved != allowed_dir and _is_within(resolved, allowed_dir):
             return resolved
 
@@ -113,12 +131,7 @@ def _resolve_allowed_wal_inbox_delta(
     """Resolve and verify a WAL move/unlink delta path strictly inside .ai/inbox/ or .ai/inbox/processed/."""
     _, resolved = _resolve_workspace_path(workspace_root, rel_path)
     base_rel = ".ai/inbox/processed" if in_processed else ".ai/inbox"
-    base_dir_candidate = workspace_root / base_rel
-    if base_dir_candidate.is_symlink():
-        raise ValueError(f"Disallowed symlinked inbox directory '{base_rel}'.")
-    base_dir = base_dir_candidate.resolve()
-    if not _is_within(base_dir, workspace_root):
-        raise ValueError(f"Inbox directory '{base_rel}' resolves outside workspace.")
+    base_dir = _resolve_allowed_dir(workspace_root, base_rel)
     if resolved.parent != base_dir or not resolved.name.endswith(".json") or resolved.name.startswith("."):
         raise ValueError(
             f"Disallowed {'processed' if in_processed else 'inbox'} target in merge transaction journal: {rel_path!r}"
