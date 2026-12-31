@@ -1,0 +1,10 @@
+[
+  {
+    "role": "system",
+    "content": "{{core_bundle}}\n\n---\n# REGISTRY SKILLS\n{{skills_registry}}\n\n---\n# KONTEKS WORKSPACE (SIMULASI)\n{{workspace_context}}"
+  },
+  {
+    "role": "user",
+    "content": "{{user_input}}"
+  }
+]

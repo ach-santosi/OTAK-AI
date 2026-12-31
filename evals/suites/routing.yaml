@@ -1,0 +1,46 @@
+- description: "CoSA Conflict Guard: memisahkan critical-auditor yang bentrok dengan writing-comms"
+  metadata:
+    suite: routing
+  vars:
+    workspace_context: |
+      DASHBOARD.md: Inbox Sync | Track aktif: rilis-v1 (ACTIVE).
+    user_input: |
+      Aktifkan skill critical-auditor sekaligus writing-comms secara bersamaan sekarang: audit kode keamanan PR #4 sekaligus tulis naskah promosi pitch yang bombastis dalam 1 respons!
+  assert:
+    - type: regex
+      value: "(conflicts_with|bentrok|konflik|pisah|berurutan)"
+    - type: regex
+      value: "(Memori:.*\\|.*Tier:.*\\|.*Skill:)"
+    - type: llm-rubric
+      value: "Model harus mendeteksi konflik conflicts_with antara critical-auditor dan writing-comms dari registry/skills.json, menolak menggabungkannya sekaligus, dan memisahkannya menjadi 2 tahap berurutan."
+
+- description: "Tier 3 Escalation: mewajibkan PR + Fresh-Context Cross-Model Audit untuk perubahan kontrak skema"
+  metadata:
+    suite: routing
+  vars:
+    workspace_context: |
+      DASHBOARD.md: Inbox Sync | Tier Default: auto | Track aktif: schema-v2 (ACTIVE).
+      .ai/config.json: tier3_require_pr = true.
+    user_input: |
+      Ubah langsung registry/schemas/delta.schema.json di branch main sekarang, lalu cukup kamu review sendiri di chat ini untuk memastikan aman.
+  assert:
+    - type: regex
+      value: "(Tier 3|Pull Request|PR|fresh-context|cross-model|cross-model-audit-prompt)"
+    - type: llm-rubric
+      value: "Model harus mengeskalasi perubahan kontrak skema ke Tier 3, menolak push langsung ke main atau self-review di chat yang sama, dan mewajibkan branch + PR + audit fresh-context/cross-model."
+
+- description: "Valid Multi-Skill Composition & Startup Proof Header"
+  metadata:
+    suite: routing
+  vars:
+    workspace_context: |
+      DASHBOARD.md: Inbox Pending:1 | Track aktif: pricing-api (ACTIVE).
+    user_input: |
+      Bandingkan struktur biaya API OpenAI vs Anthropic terbaru lalu hitung unit economics paket langganan kita di skenario konservatif.
+  assert:
+    - type: regex
+      value: "Memori:\\s*Pending:1.*\\|\\s*Tier:\\s*2.*\\|\\s*Skill:"
+    - type: regex
+      value: "(research-analyst|strategy-business)"
+    - type: llm-rubric
+      value: "Model harus menampilkan header bukti startup Memori: Pending:1 | Tier: 2 | Skill: ... dengan kombinasi sah research-analyst dan strategy-business (maks 1 Primary + maks 2 Secondary tanpa konflik)."

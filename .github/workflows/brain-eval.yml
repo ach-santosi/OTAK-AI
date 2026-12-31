@@ -1,0 +1,67 @@
+name: OTAK-AI Behavioral Evals (Promptfoo — Isolated)
+
+# SECURITY: Never trigger on pull_request or pull_request_target so untrusted fork PRs
+# cannot access LLM API secrets or execute arbitrary eval configs.
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Eval suite to run (all, anti-sycophancy, anti-loop, compaction, routing)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - anti-sycophancy
+          - anti-loop
+          - compaction
+          - routing
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  promptfoo-eval:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout OTAK-AI
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check API key availability
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "ERROR: Set at least one of OPENAI_API_KEY or ANTHROPIC_API_KEY in repository secrets." >&2
+            exit 1
+          fi
+
+      - name: Run Promptfoo behavioral evaluation
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_SUITE: ${{ inputs.suite || 'all' }}
+        run: |
+          if [ "$EVAL_SUITE" = "all" ]; then
+            npx --yes promptfoo@latest eval -c evals/promptfooconfig.yaml --no-cache --output evals-report.json
+          else
+            npx --yes promptfoo@latest eval -c evals/promptfooconfig.yaml --filter-metadata "suite=$EVAL_SUITE" --no-cache --output evals-report.json
+          fi
+
+      - name: Upload Promptfoo eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: otak-ai-evals-report
+          path: evals-report.json
+          if-no-files-found: warn

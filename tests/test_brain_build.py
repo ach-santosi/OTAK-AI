@@ -123,6 +123,25 @@ class TestBrainBuildAndValidation(unittest.TestCase):
             errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
             self.assertTrue(any("Potential secret detected" in e for e in errors), errors)
 
+    def test_blocks_pull_request_trigger_in_brain_eval_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp) / "otak"
+            shutil.copytree(ROOT, tmp_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            wf = tmp_root / ".github" / "workflows" / "brain-eval.yml"
+            wf.write_text("on:\n  pull_request:\n  workflow_dispatch:\n", encoding="utf-8")
+
+            errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
+            self.assertTrue(any("SECURITY:" in e and "brain-eval.yml" in e for e in errors), errors)
+
+    def test_detects_missing_eval_suite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp) / "otak"
+            shutil.copytree(ROOT, tmp_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            (tmp_root / "evals" / "suites" / "anti-sycophancy.yaml").unlink()
+
+            errors = validate_brain.validate_brain(tmp_root, require_skill_files=True)
+            self.assertTrue(any("Missing required eval file: evals/suites/anti-sycophancy.yaml" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

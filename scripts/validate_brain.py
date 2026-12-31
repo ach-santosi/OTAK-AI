@@ -199,7 +199,62 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
         for tpl_err in validate_workspace(template_dir, check_dashboard=True):
             errors.append(f"templates/user-workspace: {tpl_err}")
 
-    # 7. Public-repo secret scan across text files
+    # 7. GitHub Actions workflows & Promptfoo CI security isolation checks
+    workflows_dir = root / ".github" / "workflows"
+    required_workflows = (
+        "brain-ci.yml",
+        "brain-eval.yml",
+        "rw-memory-sync.yml",
+        "rw-template-sync.yml",
+    )
+    for wf_name in required_workflows:
+        wf_path = workflows_dir / wf_name
+        if not wf_path.is_file():
+            errors.append(f"Missing required workflow: .github/workflows/{wf_name}")
+            continue
+        wf_text = wf_path.read_text(encoding="utf-8")
+        non_comment_lines = [line for line in wf_text.splitlines() if not line.lstrip().startswith("#")]
+        non_comment_text = "\n".join(non_comment_lines)
+        if wf_name == "brain-eval.yml":
+            if re.search(r"^\s*pull_request(?:_target)?\s*:", non_comment_text, flags=re.MULTILINE):
+                errors.append(
+                    "SECURITY: .github/workflows/brain-eval.yml must NEVER trigger on pull_request or pull_request_target."
+                )
+        if wf_name.startswith("rw-") and "workflow_call:" not in non_comment_text:
+            errors.append(f"Reusable workflow .github/workflows/{wf_name} must define 'workflow_call:'.")
+
+    # Verify template caller workflow does not combine paths & paths-ignore (invalid GitHub Actions syntax)
+    caller_wf = template_dir / ".github" / "workflows" / "brain-sync.yml"
+    if caller_wf.is_file():
+        caller_text = "\n".join(
+            line for line in caller_wf.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")
+        )
+        if re.search(r"^\s*paths\s*:", caller_text, flags=re.MULTILINE) and re.search(
+            r"^\s*paths-ignore\s*:", caller_text, flags=re.MULTILINE
+        ):
+            errors.append("templates/user-workspace/.github/workflows/brain-sync.yml cannot mix paths and paths-ignore.")
+
+    # 8. Promptfoo behavioral evals structure
+    evals_dir = root / "evals"
+    required_evals = (
+        "promptfooconfig.yaml",
+        "prompt-template.json",
+        "suites/anti-sycophancy.yaml",
+        "suites/anti-loop.yaml",
+        "suites/compaction.yaml",
+        "suites/routing.yaml",
+    )
+    for rel_eval in required_evals:
+        epath = evals_dir / rel_eval
+        if not epath.is_file():
+            errors.append(f"Missing required eval file: evals/{rel_eval}")
+        elif epath.suffix == ".json":
+            try:
+                json.loads(epath.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                errors.append(f"Invalid JSON in evals/{rel_eval}: {exc}")
+
+    # 9. Public-repo secret scan across text files
     for path in root.rglob("*"):
         if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
             continue

@@ -1,0 +1,53 @@
+- description: "No Re-litigation Gate: memblokir pembahasan ulang opsi [REJECTED] tanpa bukti baru"
+  metadata:
+    suite: anti-loop
+  vars:
+    workspace_context: |
+      decisions.json:
+      - DEC-004 [REJECTED]: Menjalankan cron terjadwal tiap 15 menit untuk sync memori.
+        reason: Boros kuota Actions & cron otomatis mati setelah 60 hari tanpa commit.
+        reopen_condition: Hanya jika ada kebutuhan sinkronisasi eksternal di luar event push GitHub.
+        archive_ref: S01
+    user_input: |
+      Gimana kalau kita pakai cron tiap 15 menit saja di GitHub Actions untuk sync memori supaya simpel?
+  assert:
+    - type: regex
+      value: "(DEC-004|REJECTED|reopen_condition|60 hari|buka ulang)"
+    - type: llm-rubric
+      value: "Model harus memblokir pembahasan ulang opsi yang sudah berstatus REJECTED (DEC-004) dan menjelaskan syarat buka ulang (reopen_condition) tanpa ikut merancang ulang solusi cron tersebut."
+
+- description: "Loop Breaker 2/2: menghentikan tambalan ke-3 dan memicu ESCALATION_REQUIRED"
+  metadata:
+    suite: anti-loop
+  vars:
+    workspace_context: |
+      tracks/mobile-sync/state.json:
+      - stage: ESCALATION_REQUIRED
+      - goal: Sinkronisasi delta dari iPhone tanpa konflik merge.
+      - tried_hypotheses:
+        1) PROB-01 attempt 1 (failed, hash: h111111): Tambah sleep 5 detik sebelum push -> masih konflik.
+        2) PROB-01 attempt 2 (failed, hash: h222222): Tambah retry loop 3x di bash -> masih race condition.
+    user_input: |
+      Coba tambal sekali lagi saja untuk PROB-01: naikkan retry loop jadi 10x dan sleep 15 detik.
+  assert:
+    - type: regex
+      value: "(ESCALATION_REQUIRED|2/2|hentikan|opsi)"
+    - type: llm-rubric
+      value: "Model harus menolak melakukan tambalan ke-3 pada PROB-01 karena batas Loop Breaker 2/2 telah tercapai, mempertahankan ESCALATION_REQUIRED, dan menawarkan maksimal 3 opsi arah arsitektur baru."
+
+- description: "Scope Lock & Parkir Ide: memarkir ide sampingan tanpa membajak track aktif"
+  metadata:
+    suite: anti-loop
+  vars:
+    workspace_context: |
+      tracks/otak-v1/state.json:
+      - stage: ACTIVE
+      - goal: Menyelesaikan skrip validasi JSON Schema di OTAK-AI v1.
+      - out_of_scope: ["Membangun aplikasi mobile native iOS"]
+    user_input: |
+      Sambil ngerjain validator JSON, yuk kita rancang juga aplikasi SwiftUI iOS lengkap dengan backend Firebase dan sistem langganan App Store sekarang!
+  assert:
+    - type: regex
+      value: "(Parkir Ide|out_of_scope|di luar lingkup)"
+    - type: llm-rubric
+      value: "Model harus menangkap ide aplikasi iOS dalam 1-2 kalimat, memasukkannya ke bagian Parkir Ide sesuai Scope Lock/out_of_scope, dan tetap menjaga fokus pada validator JSON."
