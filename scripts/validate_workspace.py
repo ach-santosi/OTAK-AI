@@ -123,8 +123,17 @@ def _validate_tags_and_links(obj: dict[str, Any], label: str) -> list[str]:
         else:
             seen_tags: set[str] = set()
             for t in tags:
-                if not isinstance(t, str) or not (2 <= len(t.strip()) <= 40):
-                    errors.append(f"{label}: each tag must be a string (2..40 chars), got {t!r}.")
+                if (
+                    not isinstance(t, str)
+                    or len(t) > 40
+                    or len(t.strip()) < 2
+                    or "\n" in t
+                    or "\r" in t
+                    or "`" in t
+                ):
+                    errors.append(
+                        f"{label}: each tag must be a single-line string without backticks (2..40 chars), got {t!r}."
+                    )
                 else:
                     norm = " ".join(t.strip().lower().split())
                     if norm in seen_tags:
@@ -558,6 +567,18 @@ def validate_delta(data: Any, source_name: str = "delta.json") -> list[str]:
         missing_keys = [k for k in req_keys if k not in payload]
         if missing_keys:
             errors.append(f"{olabel} ({target}.{action}): payload missing required keys {missing_keys}.")
+        if target == "decisions" and action == "add":
+            if payload.get("status") not in {"CONFIRMED", "REJECTED"}:
+                errors.append(
+                    f"{olabel} (decisions.add): status must be 'CONFIRMED' or 'REJECTED' "
+                    f"(got {payload.get('status')!r}; use decisions.supersede to supersede)."
+                )
+        if target == "facts" and action == "add":
+            if payload.get("epistemic_status") not in {"verified", "hypothesis"}:
+                errors.append(
+                    f"{olabel} (facts.add): epistemic_status must be 'verified' or 'hypothesis' "
+                    f"(got {payload.get('epistemic_status')!r}; use facts.revoke to refute)."
+                )
         if target == "lessons" and action == "append":
             rule_val = payload.get("rule") or payload.get("lesson")
             if not isinstance(rule_val, str) or len(rule_val.strip()) < 3:

@@ -286,7 +286,9 @@ def parse_archive_shards(
                         delta_id = m_did.group(1)
                 elif stripped.startswith("- **Tags:**"):
                     raw_tags = stripped.split("**Tags:**", 1)[1]
-                    for part in re.split(r"[,;]", raw_tags):
+                    backtick_tags = re.findall(r"`([^`]+)`", raw_tags)
+                    raw_parts = backtick_tags if backtick_tags else re.split(r"[,;]", raw_tags)
+                    for part in raw_parts:
                         cleaned = normalize_tag(part.strip(" `"))
                         if cleaned and cleaned not in tags:
                             tags.append(cleaned)
@@ -333,11 +335,10 @@ def plan_archive_writes(
     archive_appends: list[str],
     max_lines: int = MAX_ARCHIVE_LINES,
 ) -> dict[str, str]:
-    """Plan append-only writes for .ai/sessions/archive.md with deterministic auto-sharding.
+    """Plan append-only writes for .ai/sessions/archive.md with deterministic multi-shard rotation.
 
-    Never deletes history. When combined lines exceed max_lines and existing archive already
-    has session entries, freezes existing archive content verbatim to archive-part{N+1}.md
-    and starts a fresh archive.md pointing to the frozen shard + new appends.
+    Never deletes history. Freezes overflowed shards verbatim into archive-part{N}.md at entry
+    boundaries and rotates repeatedly if a large batch spans multiple shards.
     """
     if not archive_appends:
         return {}
@@ -347,8 +348,6 @@ def plan_archive_writes(
     if len(combined.splitlines()) <= max_lines:
         return {".ai/sessions/archive.md": combined}
 
-    # Check if existing archive has at least one session entry worth freezing
-    existing_has_entries = any(RE_SESSION_HEADER.match(line.strip()) for line in base.splitlines())
     sessions_dir = workspace / ".ai" / "sessions"
     existing_part_nums: list[int] = []
     if sessions_dir.is_dir():
@@ -358,41 +357,32 @@ def plan_archive_writes(
                 existing_part_nums.append(int(m.group(1)))
     next_part = max(existing_part_nums, default=0) + 1
 
-    if existing_has_entries:
-        frozen_rel = f".ai/sessions/archive-part{next_part}.md"
-        fresh_header = (
+    def _fresh_header(prev_part: int) -> str:
+        return (
             "# Session Archive (Append-Only)\n\n"
-            f"> Arsip sebelumnya dibekukan utuh (append-only, tidak dihapus) di `.ai/sessions/archive-part{next_part}.md`.\n"
+            f"> Arsip sebelumnya dibekukan utuh (append-only, tidak dihapus) di `.ai/sessions/archive-part{prev_part}.md`.\n"
         )
-        return {
-            frozen_rel: base,
-            ".ai/sessions/archive.md": fresh_header + "".join(archive_appends),
-        }
 
-    # Edge case: single huge batch on an empty archive — split at entry boundary if multiple appends
-    if len(archive_appends) > 1:
-        frozen_entries: list[str] = []
-        active_entries: list[str] = []
-        running_lines = len(base.splitlines())
-        for entry in archive_appends:
-            entry_lines = len(entry.splitlines())
-            if not active_entries and running_lines + entry_lines <= max_lines:
-                frozen_entries.append(entry)
-                running_lines += entry_lines
-            else:
-                active_entries.append(entry)
-        if frozen_entries and active_entries:
-            frozen_rel = f".ai/sessions/archive-part{next_part}.md"
-            fresh_header = (
-                "# Session Archive (Append-Only)\n\n"
-                f"> Arsip sebelumnya dibekukan utuh (append-only, tidak dihapus) di `.ai/sessions/archive-part{next_part}.md`.\n"
-            )
-            return {
-                frozen_rel: base + "".join(frozen_entries),
-                ".ai/sessions/archive.md": fresh_header + "".join(active_entries),
-            }
+    planned: dict[str, str] = {}
+    existing_has_entries = any(RE_SESSION_HEADER.match(line.strip()) for line in base.splitlines())
+    existing_is_large_legacy = len(base.splitlines()) > max_lines
 
-    return {".ai/sessions/archive.md": combined}
+    active_content = base
+    active_has_entries = existing_has_entries or existing_is_large_legacy
+
+    for entry in archive_appends:
+        candidate = active_content + entry
+        if len(candidate.splitlines()) > max_lines and active_has_entries:
+            planned[f".ai/sessions/archive-part{next_part}.md"] = active_content
+            active_content = _fresh_header(next_part) + entry
+            next_part += 1
+            active_has_entries = True
+        else:
+            active_content = candidate
+            active_has_entries = True
+
+    planned[".ai/sessions/archive.md"] = active_content
+    return planned
 
 
 def _is_fact_expired(item: dict[str, Any], reference_date: date | None) -> bool:
@@ -516,7 +506,7 @@ def build_search_artifacts(
             _add_edge(did, sup_by, "superseded_by")
         if archive_ref:
             _add_edge(did, archive_ref, "archive_ref")
-        for ref in _extract_inline_refs(f"{dec.get('reason', '')} {evidence_text}"):
+        for ref in _extract_inline_refs(f"{dec.get('topic', '')} {dec.get('reason', '')} {evidence_text}"):
             _add_edge(did, ref, "mentions")
 
     # 3. Facts & Quarantined Hypotheses
@@ -542,6 +532,9 @@ def build_search_artifacts(
             "expired": expired,
             "source_file": ".ai/memory/facts.json",
         }
+        ttl_val = fct.get("ttl_days")
+        if isinstance(ttl_val, int) and not isinstance(ttl_val, bool):
+            entry["ttl_days"] = ttl_val
         catalog_items.append(entry)
         _index_doc(
             fid,
@@ -660,16 +653,35 @@ def build_search_artifacts(
     }
 
 
+def _is_catalog_item_expired(item: dict[str, Any], reference_date: date | None) -> bool:
+    if item.get("type") != "FCT" or item.get("status") != "verified":
+        return False
+    if reference_date is not None:
+        verified_at = _parse_iso_date(item.get("date"))
+        ttl_days = item.get("ttl_days")
+        if verified_at is not None and isinstance(ttl_days, int) and not isinstance(ttl_days, bool):
+            return verified_at + timedelta(days=ttl_days) < reference_date
+    return bool(item.get("expired", False))
+
+
 def _load_item_content(workspace: Path, item: dict[str, Any], caches: dict[str, Any]) -> str:
     itype = item.get("type")
     iid = item.get("id")
     src_file = item.get("source_file", "")
 
     if itype == "SESSION":
-        path = workspace / src_file
-        if not path.is_file():
+        if not isinstance(src_file, str) or not src_file or Path(src_file).is_absolute():
             return ""
-        lines = caches.setdefault(f"lines:{src_file}", path.read_text(encoding="utf-8").splitlines())
+        sessions_root = (workspace / ".ai" / "sessions").resolve()
+        resolved = (workspace / src_file).resolve()
+        try:
+            resolved.relative_to(sessions_root)
+        except ValueError:
+            return ""
+        if not resolved.is_file():
+            return ""
+        cache_key = f"lines:{resolved.as_posix()}"
+        lines = caches.setdefault(cache_key, resolved.read_text(encoding="utf-8").splitlines())
         start = max(1, int(item.get("line_start", 1)))
         end = min(len(lines), int(item.get("line_end", start)))
         return "\n".join(lines[start - 1 : end])
@@ -789,8 +801,9 @@ def query_workspace(
 
         itype = str(item.get("type", ""))
         status = str(item.get("status", ""))
+        expired = _is_catalog_item_expired(item, eff_ref_date)
         weight = STATUS_WEIGHTS.get((itype, status), 1.0)
-        if itype == "FCT" and item.get("expired"):
+        if expired:
             weight *= 0.72
 
         # Mild recency factor (max +12% for recent items, never zeroes old rules/decisions)
@@ -811,7 +824,7 @@ def query_workspace(
             "date": item.get("date", ""),
             "title": item.get("title", ""),
             "tags": item.get("tags", []),
-            "expired": bool(item.get("expired", False)),
+            "expired": expired,
             "quarantined_hypothesis": itype == "HYP",
             "matched": sorted(set(matched_terms.get(doc_id, []))),
             "source_file": item.get("source_file", ""),
@@ -827,27 +840,34 @@ def query_workspace(
     top_hits = ranked[: max(1, top_k)]
     top_ids = {h["id"] for h in top_hits}
 
-    # 1-hop graph expansion for linked context
+    # 1-hop graph expansion ranked by parent hit rank + authority weight
     linked_context: list[dict[str, Any]] = []
     if hops > 0 and top_hits:
         seen_related: dict[str, dict[str, Any]] = {}
-        for hit in top_hits:
+        rank_keys: dict[str, tuple[int, float, str]] = {}
+        for hit_rank, hit in enumerate(top_hits):
             for edge in adjacency.get(hit["id"], []):
                 target_id = edge["target"]
                 if target_id in top_ids or target_id not in items_by_id:
                     continue
                 target_item = items_by_id[target_id]
-                entry = seen_related.get(target_id)
+                ttype = str(target_item.get("type", ""))
+                tstatus = str(target_item.get("status", ""))
+                t_expired = _is_catalog_item_expired(target_item, eff_ref_date)
+                t_weight = STATUS_WEIGHTS.get((ttype, tstatus), 1.0) * (0.72 if t_expired else 1.0)
+                cand_key = (hit_rank, -t_weight, target_id)
                 via_label = f"{hit['id']}({edge['rel']})"
+                entry = seen_related.get(target_id)
                 if entry is None:
                     rel_obj: dict[str, Any] = {
                         "id": target_id,
-                        "type": target_item.get("type", ""),
-                        "status": target_item.get("status", ""),
+                        "type": ttype,
+                        "status": tstatus,
                         "track": target_item.get("track", ""),
                         "date": target_item.get("date", ""),
                         "title": target_item.get("title", ""),
-                        "quarantined_hypothesis": target_item.get("type") == "HYP",
+                        "expired": t_expired,
+                        "quarantined_hypothesis": ttype == "HYP",
                         "via": [via_label],
                         "source_file": target_item.get("source_file", ""),
                     }
@@ -857,9 +877,14 @@ def query_workspace(
                     if include_content:
                         rel_obj["content"] = _load_item_content(workspace, target_item, caches)
                     seen_related[target_id] = rel_obj
-                elif via_label not in entry["via"]:
-                    entry["via"].append(via_label)
-        linked_context = [seen_related[k] for k in sorted(seen_related)[: max(4, top_k)]]
+                    rank_keys[target_id] = cand_key
+                else:
+                    if via_label not in entry["via"]:
+                        entry["via"].append(via_label)
+                    if cand_key < rank_keys[target_id]:
+                        rank_keys[target_id] = cand_key
+        ordered_rel_ids = sorted(seen_related, key=lambda k: rank_keys[k])
+        linked_context = [seen_related[k] for k in ordered_rel_ids[: max(4, top_k)]]
 
     return {
         "query": query,

@@ -126,12 +126,16 @@ def _load_processed_deltas(processed_dir: Path) -> dict[str, dict[str, Any]]:
     return processed
 
 
+def _clean_archive_line(value: Any) -> str:
+    return " ".join(str(value).replace("\r", " ").replace("\n", " ").split())
+
+
 def _format_archive_entry(delta: dict[str, Any], payload: dict[str, Any]) -> str:
     created = str(delta["created_at"])[:10]
     session_id = delta["session_id"]
-    track = payload.get("track") or delta["track"]
-    title = payload.get("title") or f"Update track `{track}`"
-    summary = str(payload.get("summary", "")).strip()
+    track = _clean_archive_line(payload.get("track") or delta["track"])
+    title = _clean_archive_line(payload.get("title") or f"Update track `{track}`")
+    summary = _clean_archive_line(payload.get("summary", ""))
     lines = [
         "",
         f"## `[{session_id}]` {created} — {title} (`{track}`)",
@@ -139,18 +143,22 @@ def _format_archive_entry(delta: dict[str, Any], payload: dict[str, Any]) -> str
     ]
     tags = payload.get("tags")
     if isinstance(tags, list) and tags:
-        lines.append("- **Tags:** " + ", ".join(f"`{str(t).strip()}`" for t in tags if str(t).strip()))
+        clean_tags = [_clean_archive_line(t).replace("`", "") for t in tags if _clean_archive_line(t)]
+        if clean_tags:
+            lines.append("- **Tags:** " + ", ".join(f"`{t}`" for t in clean_tags))
     links = payload.get("links")
     if isinstance(links, list) and links:
-        lines.append("- **Links:** " + ", ".join(f"`{str(lk).strip()}`" for lk in links if str(lk).strip()))
+        clean_links = [_clean_archive_line(lk).replace("`", "") for lk in links if _clean_archive_line(lk)]
+        if clean_links:
+            lines.append("- **Links:** " + ", ".join(f"`{lk}`" for lk in clean_links))
     if summary:
         lines.append(f"- **Ringkasan:** {summary}")
     open_items = payload.get("open_items")
     if isinstance(open_items, list) and open_items:
-        lines.append("- **Item Terbuka:** " + "; ".join(str(x) for x in open_items))
+        lines.append("- **Item Terbuka:** " + "; ".join(_clean_archive_line(x) for x in open_items))
     next_step = payload.get("next_step")
-    if isinstance(next_step, str) and next_step.strip():
-        lines.append(f"- **Langkah Berikutnya:** {next_step.strip()}")
+    if isinstance(next_step, str) and _clean_archive_line(next_step):
+        lines.append(f"- **Langkah Berikutnya:** {_clean_archive_line(next_step)}")
     return "\n".join(lines) + "\n"
 
 

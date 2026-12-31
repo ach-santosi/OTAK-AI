@@ -4,9 +4,12 @@
 Uses Python standard library AST + regex analysis to detect concrete, evidence-backed
 security and reliability hazards in Python code and GitHub Actions workflows:
 - Hardcoded secrets/tokens
-- Dangerous Python sinks (eval, exec, os.system, subprocess shell=True, pickle.loads, yaml.load)
-- GitHub Actions supply-chain/injection risks (pull_request_target, unpinned @latest, untrusted
-  github.event.* expressions interpolated directly inside run: blocks)
+- Dangerous Python sinks (eval, exec, os.system, subprocess shell=True, pickle.loads,
+  yaml.load without SafeLoader, yaml.unsafe_load, tempfile.mktemp) — including imported
+  and aliased names (e.g. `from subprocess import run as srun`)
+- GitHub Actions supply-chain/injection risks (pull_request_target in mapping or inline list,
+  unpinned @latest, untrusted github.event.* / github.head_ref expressions interpolated
+  inside `run:` commands while allowing safe `env:` bindings)
 """
 
 from __future__ import annotations
@@ -28,9 +31,17 @@ SECRET_PATTERNS = (
 )
 
 UNTRUSTED_GHA_EXPR = re.compile(
-    r"\$\{\{\s*github\.event\.(?:issue|pull_request|comment|review|discussion|head_commit)\."
-    r"(?:title|body|head\.ref|head\.label|message)\s*\}\}"
+    r"\$\{\{\s*(?:"
+    r"github\.head_ref"
+    r"|github\.event\.(?:issue|pull_request|comment|review|discussion|head_commit)\."
+    r"(?:title|body|head\.ref|head\.label|message)"
+    r"|github\.event\.commits\[[^\]]*\]\.message"
+    r")\s*\}\}"
 )
+RE_PULL_REQUEST_TARGET = re.compile(
+    r"(?:^\s*pull_request_target\s*:|^\s*on\s*:\s*\[[^\]]*\bpull_request_target\b[^\]]*\]|^\s*-\s*pull_request_target\b)"
+)
+RE_RUN_KEY = re.compile(r"^(\s*)(?:-\s+)?run\s*:(.*)$")
 UNPINNED_LATEST = re.compile(r"(?:npx|npm\s+exec|uses:)[^\n]*@latest\b")
 SKIP_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache"})
 
@@ -42,6 +53,35 @@ def _get_call_name(node: ast.AST) -> str:
         parent = _get_call_name(node.value)
         return f"{parent}.{node.attr}" if parent else node.attr
     return ""
+
+
+def _build_import_alias_map(tree: ast.AST) -> dict[str, str]:
+    """Map local imported/aliased identifiers to their canonical dotted module/symbol path."""
+    aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                aliases[local] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                aliases[local] = f"{mod}.{alias.name}" if mod else alias.name
+    return aliases
+
+
+def _resolve_call_name(raw_name: str, aliases: dict[str, str]) -> str:
+    if not raw_name:
+        return ""
+    if raw_name in aliases:
+        return aliases[raw_name]
+    parts = raw_name.split(".")
+    if parts[0] in aliases:
+        return ".".join([aliases[parts[0]], *parts[1:]])
+    return raw_name
 
 
 def _scan_python_ast(path: Path, rel: str, text: str) -> list[dict[str, Any]]:
@@ -60,13 +100,16 @@ def _scan_python_ast(path: Path, rel: str, text: str) -> list[dict[str, Any]]:
         )
         return findings
 
+    aliases = _build_import_alias_map(tree)
+
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        cname = _get_call_name(node.func)
+        raw_name = _get_call_name(node.func)
+        cname = _resolve_call_name(raw_name, aliases)
         lineno = getattr(node, "lineno", 1)
 
-        if cname in {"eval", "exec"}:
+        if cname in {"eval", "exec", "builtins.eval", "builtins.exec"}:
             findings.append(
                 {
                     "severity": "KRITIS",
@@ -108,9 +151,19 @@ def _scan_python_ast(path: Path, rel: str, text: str) -> list[dict[str, Any]]:
                     "remediation": "Gunakan format data aman seperti JSON.",
                 }
             )
+        elif cname == "yaml.unsafe_load":
+            findings.append(
+                {
+                    "severity": "KRITIS",
+                    "rule": "PY_YAML_UNSAFE_LOAD",
+                    "location": f"{rel}:{lineno}",
+                    "evidence": "`yaml.unsafe_load()` rentan deserialisasi arbitrer.",
+                    "remediation": "Gunakan yaml.safe_load().",
+                }
+            )
         elif cname == "yaml.load":
             has_safe_loader = any(
-                kw.arg == "Loader" and "SafeLoader" in _get_call_name(kw.value)
+                kw.arg == "Loader" and "SafeLoader" in _resolve_call_name(_get_call_name(kw.value), aliases)
                 for kw in node.keywords
             )
             if not has_safe_loader:
@@ -138,11 +191,22 @@ def _scan_python_ast(path: Path, rel: str, text: str) -> list[dict[str, Any]]:
 
 def _scan_workflow(rel: str, text: str) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
+    in_run_block = False
+    run_key_indent = -1
+
     for lineno, line in enumerate(text.splitlines(), start=1):
         stripped = line.lstrip()
-        if stripped.startswith("#"):
+        indent = len(line) - len(stripped)
+
+        if in_run_block:
+            if stripped and indent <= run_key_indent:
+                in_run_block = False
+                run_key_indent = -1
+
+        if not stripped or stripped.startswith("#"):
             continue
-        if re.search(r"^\s*pull_request_target\s*:", line):
+
+        if RE_PULL_REQUEST_TARGET.search(line):
             findings.append(
                 {
                     "severity": "KRITIS",
@@ -152,16 +216,7 @@ def _scan_workflow(rel: str, text: str) -> list[dict[str, Any]]:
                     "remediation": "Gunakan `pull_request` read-only atau isolasi ke `workflow_dispatch`.",
                 }
             )
-        if UNTRUSTED_GHA_EXPR.search(line):
-            findings.append(
-                {
-                    "severity": "KRITIS",
-                    "rule": "GHA_SCRIPT_INJECTION",
-                    "location": f"{rel}:{lineno}",
-                    "evidence": f"Interpolasi langsung input tak terpercaya: `{stripped[:90]}`.",
-                    "remediation": "Pindahkan ekspresi ke variabel `env:` lalu kutip aman di shell.",
-                }
-            )
+
         if UNPINNED_LATEST.search(line):
             findings.append(
                 {
@@ -172,7 +227,41 @@ def _scan_workflow(rel: str, text: str) -> list[dict[str, Any]]:
                     "remediation": "Pin ke versi semver atau commit SHA spesifik.",
                 }
             )
+
+        run_match = RE_RUN_KEY.match(line)
+        if run_match:
+            val = run_match.group(2).strip()
+            if val.startswith(("|", ">")):
+                in_run_block = True
+                run_key_indent = indent + (2 if stripped.startswith("- ") else 0)
+            elif UNTRUSTED_GHA_EXPR.search(val):
+                findings.append(
+                    {
+                        "severity": "KRITIS",
+                        "rule": "GHA_SCRIPT_INJECTION",
+                        "location": f"{rel}:{lineno}",
+                        "evidence": f"Interpolasi langsung input tak terpercaya di `run:`: `{stripped[:90]}`.",
+                        "remediation": "Pindahkan ekspresi ke variabel `env:` lalu kutip aman di shell.",
+                    }
+                )
+        elif in_run_block and UNTRUSTED_GHA_EXPR.search(line):
+            findings.append(
+                {
+                    "severity": "KRITIS",
+                    "rule": "GHA_SCRIPT_INJECTION",
+                    "location": f"{rel}:{lineno}",
+                    "evidence": f"Interpolasi langsung input tak terpercaya di blok `run:`: `{stripped[:90]}`.",
+                    "remediation": "Pindahkan ekspresi ke variabel `env:` lalu kutip aman di shell.",
+                }
+            )
     return findings
+
+
+def _is_workflow_file(path: Path, rel: str) -> bool:
+    if path.suffix.lower() not in {".yml", ".yaml"}:
+        return False
+    resolved_posix = path.resolve().as_posix()
+    return "/.github/workflows/" in resolved_posix or rel.startswith("workflows/") or "/workflows/" in f"/{rel}"
 
 
 def audit_target(target: Path, ignore_paths: set[str] | None = None) -> dict[str, Any]:
@@ -200,13 +289,13 @@ def audit_target(target: Path, ignore_paths: set[str] | None = None) -> dict[str
             continue
         files_scanned += 1
 
-        # Skip self-regex definitions inside security scanner/validators
-        is_scanner_self = rel in {
+        # Secret regex scan skips only files that declare regex definitions themselves
+        is_secret_pattern_decl = rel in {
             "scripts/verifiers/security_hygiene_audit.py",
             "scripts/validate_brain.py",
             "scripts/validate_workspace.py",
         }
-        if not is_scanner_self:
+        if not is_secret_pattern_decl:
             for lineno, line in enumerate(text.splitlines(), start=1):
                 for rule_name, pattern in SECRET_PATTERNS:
                     if pattern.search(line):
@@ -220,10 +309,12 @@ def audit_target(target: Path, ignore_paths: set[str] | None = None) -> dict[str
                             }
                         )
 
-        if path.suffix == ".py" and not is_scanner_self:
+        # Python AST security scan runs on ALL .py files without exception (including validators/scanners)
+        if path.suffix == ".py":
             findings.extend(_scan_python_ast(path, rel, text))
 
-        if (".github/workflows/" in rel or rel.startswith("workflows/")) and path.suffix in {".yml", ".yaml"}:
+        # GitHub Actions workflow scan works for both directory roots and single-file targets
+        if _is_workflow_file(path, rel):
             findings.extend(_scan_workflow(rel, text))
 
     counts = {

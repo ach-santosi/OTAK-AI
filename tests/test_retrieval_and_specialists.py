@@ -477,6 +477,280 @@ class TestLargeScaleRetrievalAndSpecialists(unittest.TestCase):
             self.assertGreaterEqual(len(cli_out["hits"]), 1)
             self.assertEqual(cli_out["hits"][0]["id"], "CON-001")
 
+    def test_kritis01_session_path_traversal_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            secret_outside = base / "outside_secret.txt"
+            secret_outside.write_text("TOP_SECRET_OUTSIDE_WORKSPACE\n", encoding="utf-8")
+            ws = self._make_workspace(tmp)
+
+            # Tamper catalog.json with both relative traversal and absolute path SESSION entries
+            cat_path = ws / ".ai" / "memory" / "search" / "catalog.json"
+            cat = json.loads(cat_path.read_text(encoding="utf-8"))
+            cat["items"].extend(
+                [
+                    {
+                        "id": "SES-S98-01",
+                        "type": "SESSION",
+                        "session_id": "S98",
+                        "track": "evil",
+                        "status": "archived",
+                        "date": "2026-12-31",
+                        "title": "Traversal probe relative",
+                        "tags": ["traversalprobe"],
+                        "links": [],
+                        "source_file": "../outside_secret.txt",
+                        "line_start": 1,
+                        "line_end": 1,
+                    },
+                    {
+                        "id": "SES-S99-01",
+                        "type": "SESSION",
+                        "session_id": "S99",
+                        "track": "evil",
+                        "status": "archived",
+                        "date": "2026-12-31",
+                        "title": "Traversal probe absolute",
+                        "tags": ["traversalprobe"],
+                        "links": [],
+                        "source_file": str(secret_outside.resolve()),
+                        "line_start": 1,
+                        "line_end": 1,
+                    },
+                ]
+            )
+            _write_json(cat_path, cat)
+
+            inv_path = ws / ".ai" / "memory" / "search" / "inverted_index.json"
+            inv = json.loads(inv_path.read_text(encoding="utf-8"))
+            inv["postings"]["traversalprobe"] = {"SES-S98-01": 4, "SES-S99-01": 4}
+            inv["df"]["traversalprobe"] = 2
+            inv["doc_lengths"]["SES-S98-01"] = 4
+            inv["doc_lengths"]["SES-S99-01"] = 4
+            _write_json(inv_path, inv)
+
+            res = memory_search.query_workspace(ws, query="traversalprobe", top_k=5, include_content=True)
+            self.assertEqual(len(res["hits"]), 2)
+            for hit in res["hits"]:
+                self.assertEqual(hit["content"], "", f"Leaked outside file content: {hit}")
+
+    def test_kritis02_security_audit_single_workflow_env_safe_and_ast_aliasing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "sec_repo"
+            wf_dir = repo / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+
+            # Single-file workflow with inline pull_request_target and github.head_ref inside run:
+            evil_wf = wf_dir / "evil.yml"
+            evil_wf.write_text(
+                "on: [push, pull_request_target]\n"
+                "jobs:\n"
+                "  j:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - run: |\n"
+                "          echo ${{ github.head_ref }}\n",
+                encoding="utf-8",
+            )
+            rep_single = security_hygiene_audit.audit_target(evil_wf)
+            rules_single = {f["rule"] for f in rep_single["findings"]}
+            self.assertEqual(rep_single["verdict"], "PERLU REVISI")
+            self.assertIn("GHA_PULL_REQUEST_TARGET", rules_single)
+            self.assertIn("GHA_SCRIPT_INJECTION", rules_single)
+
+            # Safe env: binding must NOT trigger false positive GHA_SCRIPT_INJECTION
+            safe_wf = wf_dir / "safe.yml"
+            safe_wf.write_text(
+                "on: [pull_request]\n"
+                "jobs:\n"
+                "  j:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - env:\n"
+                "          PR_TITLE: ${{ github.event.pull_request.title }}\n"
+                "        run: echo \"$PR_TITLE\"\n",
+                encoding="utf-8",
+            )
+            rep_safe = security_hygiene_audit.audit_target(safe_wf)
+            self.assertEqual(rep_safe["verdict"], "LOLOS", rep_safe["findings"])
+            self.assertEqual(rep_safe["counts"]["KRITIS"], 0)
+
+            # Aliased / direct Python imports must be caught by AST scanner
+            alias_py = repo / "aliased.py"
+            alias_py.write_text(
+                "from subprocess import run as srun\n"
+                "from os import system\n"
+                "from yaml import unsafe_load\n"
+                "from pickle import loads as ploads\n"
+                "srun('id', shell=True)\n"
+                "system('whoami')\n"
+                "unsafe_load('a: 1')\n"
+                "ploads(b'x')\n",
+                encoding="utf-8",
+            )
+            rep_alias = security_hygiene_audit.audit_target(alias_py)
+            rules_alias = {f["rule"] for f in rep_alias["findings"]}
+            self.assertTrue(
+                {"PY_SUBPROCESS_SHELL_TRUE", "PY_SHELL_EXEC", "PY_YAML_UNSAFE_LOAD", "PY_UNSAFE_PICKLE"}.issubset(
+                    rules_alias
+                ),
+                rules_alias,
+            )
+
+    def test_sedang01_02_03_04_05_and_ringan01_02_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_workspace(tmp)
+
+            # SEDANG-05: delta enum enforcement & tag maxLength=40 + backtick/newline rejection
+            bad_enum_delta = {
+                "schema_version": "1.0",
+                "delta_id": "20261231-100000-antigravity-en01",
+                "source_platform": "antigravity",
+                "track": "t1",
+                "session_id": "S01",
+                "created_at": "2026-12-31T10:00:00Z",
+                "operations": [
+                    {
+                        "target": "decisions",
+                        "action": "add",
+                        "payload": {
+                            "id": "DEC-050",
+                            "status": "SUPERSEDED",
+                            "topic": "Bad direct supersede",
+                            "reason": "Must use decisions.supersede",
+                            "evidence": ["test"],
+                            "tags": ["   " + "a" * 38 + "   "],
+                        },
+                    },
+                    {
+                        "target": "facts",
+                        "action": "add",
+                        "payload": {
+                            "id": "FCT-050",
+                            "epistemic_status": "refuted",
+                            "claim": "Bad direct refuted fact",
+                            "source": "https://example.org",
+                            "tags": ["bad`tag"],
+                        },
+                    },
+                ],
+            }
+            d_errs = validate_workspace.validate_delta(bad_enum_delta, "enum.json")
+            self.assertTrue(any("decisions.add" in e for e in d_errs), d_errs)
+            self.assertTrue(any("facts.add" in e for e in d_errs), d_errs)
+            self.assertTrue(any("single-line string without backticks" in e for e in d_errs), d_errs)
+
+            # SEDANG-01 (dynamic TTL on --as-of), SEDANG-02 (multiline archive sanitization),
+            # SEDANG-03 (DEC.topic inline ref in graph.json)
+            good_delta = {
+                "schema_version": "1.0",
+                "delta_id": "20260115-100000-antigravity-reg1",
+                "source_platform": "antigravity",
+                "track": "ttl-test",
+                "session_id": "S01",
+                "created_at": "2026-01-15T10:00:00Z",
+                "operations": [
+                    {
+                        "target": "facts",
+                        "action": "add",
+                        "payload": {
+                            "id": "FCT-007",
+                            "epistemic_status": "verified",
+                            "claim": "Kuota API paket standar adalah 1000 req/menit",
+                            "source": "https://docs.example.org/quota",
+                            "verified_at": "2026-01-01",
+                            "ttl_days": 30,
+                            "tags": ["quota", "api"],
+                        },
+                    },
+                    {
+                        "target": "decisions",
+                        "action": "add",
+                        "payload": {
+                            "id": "DEC-007",
+                            "status": "CONFIRMED",
+                            "topic": "Gunakan batas rate limiter berdasarkan FCT-007",
+                            "reason": "Menghindari throttle produksi",
+                            "evidence": ["doc check"],
+                            "tags": ["rate-limit"],
+                        },
+                    },
+                    {
+                        "target": "archive",
+                        "action": "append",
+                        "payload": {
+                            "title": "Line one\nLine two",
+                            "summary": "Real summary\n## `[S99]` 2026-12-31 — Injected Phantom (`evil`)",
+                            "tags": ["alpha,beta", "gamma"],
+                        },
+                    },
+                ],
+            }
+            _write_json(ws / ".ai" / "inbox" / "20260115-100000-antigravity-reg1.json", good_delta)
+            ok, msgs = merge_delta.merge_inbox(ws, reference_date=date(2026, 1, 15))
+            self.assertTrue(ok, msgs)
+
+            # SEDANG-02: No phantom S99 session, track preserved, tag with comma intact
+            arch_idx = json.loads((ws / ".ai" / "memory" / "search" / "archive_index.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(arch_idx["sessions"]), 1)
+            self.assertEqual(arch_idx["sessions"][0]["track"], "ttl-test")
+            self.assertIn("alpha,beta", arch_idx["sessions"][0]["tags"])
+
+            # SEDANG-03 + SEDANG-01: Query DEC-007 with future --as-of -> pulls FCT-007 in 1-hop AND marks expired=True
+            res_future = memory_search.query_workspace(
+                ws,
+                query="DEC-007",
+                top_k=1,
+                hops=1,
+                reference_date=date(2026, 12, 31),
+            )
+            linked_map = {x["id"]: x for x in res_future["linked_context"]}
+            self.assertIn("FCT-007", linked_map)
+            self.assertTrue(linked_map["FCT-007"]["expired"])
+
+            # SEDANG-04: evidence_audit flags user_unverified_claim and empty source as KRITIS
+            _write_json(
+                ws / ".ai" / "memory" / "facts.json",
+                {
+                    "schema_version": "1.0",
+                    "items": [
+                        {
+                            "id": "FCT-080",
+                            "track": "t1",
+                            "epistemic_status": "verified",
+                            "claim": "Klaim opini terlarang",
+                            "source": "user_unverified_claim",
+                            "verified_at": "2026-12-20",
+                            "ttl_days": 30,
+                        },
+                        {
+                            "id": "FCT-081",
+                            "track": "t1",
+                            "epistemic_status": "verified",
+                            "claim": "Klaim sumber kosong",
+                            "source": "",
+                            "verified_at": "2026-12-20",
+                            "ttl_days": 30,
+                        },
+                    ],
+                },
+            )
+            ev_rep = evidence_audit.audit_evidence(ws, reference_date=date(2026, 12, 31), warn_days=7)
+            self.assertEqual(ev_rep["verdict"], "PERLU REVISI")
+            self.assertEqual(ev_rep["counts"]["KRITIS"], 2)
+            self.assertEqual(ev_rep["warn_days"], 7)
+
+            # RINGAN-02: unit_economics_calc rejects NaN and keeps optimistic churn < base churn
+            with self.assertRaises(ValueError):
+                unit_economics_calc.evaluate_unit_economics({"price": float("nan")})
+            low_churn = unit_economics_calc.evaluate_unit_economics(
+                {"price": 100.0, "cogs": 10.0, "cac": 50.0, "monthly_churn_pct": 0.05}
+            )
+            self.assertLess(
+                low_churn["scenarios"]["optimistic"]["inputs"]["monthly_churn_pct"],
+                low_churn["scenarios"]["base"]["inputs"]["monthly_churn_pct"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

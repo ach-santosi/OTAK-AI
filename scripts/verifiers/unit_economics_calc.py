@@ -26,6 +26,16 @@ def _compute_single_scenario(
     monthly_churn_pct: float,
     fixed_monthly_cost: float,
 ) -> dict[str, Any]:
+    for fname, val in (
+        ("price", price),
+        ("cogs", cogs),
+        ("payment_fee_pct", payment_fee_pct),
+        ("cac", cac),
+        ("monthly_churn_pct", monthly_churn_pct),
+        ("fixed_monthly_cost", fixed_monthly_cost),
+    ):
+        if not math.isfinite(val):
+            raise ValueError(f"{fname} must be a finite number")
     if price <= 0:
         raise ValueError("price must be > 0")
     if cogs < 0 or cac < 0 or fixed_monthly_cost < 0:
@@ -122,25 +132,26 @@ def evaluate_unit_economics(params: dict[str, Any]) -> dict[str, Any]:
         cogs=cogs * 0.9,
         payment_fee_pct=fee_pct,
         cac=cac * 0.8,
-        monthly_churn_pct=max(0.1, churn_pct * 0.75),
+        monthly_churn_pct=max(1e-4, churn_pct * 0.75),
         fixed_monthly_cost=fixed_cost,
     )
 
     sensitivity: list[dict[str, Any]] = []
     for churn_mult in (0.75, 1.0, 1.25):
         for cac_mult in (0.75, 1.0, 1.25):
+            sc_churn = min(100.0, max(1e-4, churn_pct * churn_mult))
             sc = _compute_single_scenario(
                 f"churn_x{churn_mult}_cac_x{cac_mult}",
                 price=price,
                 cogs=cogs,
                 payment_fee_pct=fee_pct,
                 cac=cac * cac_mult,
-                monthly_churn_pct=min(100.0, max(0.1, churn_pct * churn_mult)),
+                monthly_churn_pct=sc_churn,
                 fixed_monthly_cost=fixed_cost,
             )
             sensitivity.append(
                 {
-                    "churn_pct": round(min(100.0, max(0.1, churn_pct * churn_mult)), 2),
+                    "churn_pct": round(sc_churn, 4),
                     "cac": round(cac * cac_mult, 2),
                     "ltv_cac_ratio": sc["metrics"]["ltv_cac_ratio"],
                     "cac_payback_months": sc["metrics"]["cac_payback_months"],

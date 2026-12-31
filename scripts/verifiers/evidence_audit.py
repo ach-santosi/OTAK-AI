@@ -19,8 +19,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+FORBIDDEN_VERIFIED_SOURCES = frozenset({"user_opinion", "user_unverified_claim", "assumption", ""})
 WEAK_SOURCE_PATTERNS = (
-    re.compile(r"\b(?:user_opinion|assumption|guess|feeling|katanya|rumor|anonim|anonymous|trust me)\b", re.I),
+    re.compile(
+        r"\b(?:user_opinion|user_unverified_claim|assumption|guess|feeling|katanya|rumor|anonim|anonymous|trust me)\b",
+        re.I,
+    ),
     re.compile(r"^(?:chat|diskusi|obrolan|ingatan)$", re.I),
 )
 PRIMARY_SOURCE_HINTS = (
@@ -60,6 +64,7 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
     expired: list[str] = []
     expiring_soon: list[str] = []
     weak_sources: list[dict[str, str]] = []
+    invalid_verified_meta: list[dict[str, str]] = []
     non_primary_hints: list[dict[str, str]] = []
     missing_tags: list[str] = []
 
@@ -73,14 +78,22 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
 
         source = str(item.get("source", "")).strip()
         if status == "verified":
-            if any(p.search(source) for p in WEAK_SOURCE_PATTERNS):
+            if (
+                not source
+                or source.lower() in FORBIDDEN_VERIFIED_SOURCES
+                or any(p.search(source) for p in WEAK_SOURCE_PATTERNS)
+            ):
                 weak_sources.append({"id": fid, "source": source})
             elif not any(p.search(source) for p in PRIMARY_SOURCE_HINTS):
                 non_primary_hints.append({"id": fid, "source": source})
 
             vat = _parse_iso(item.get("verified_at"))
             ttl = item.get("ttl_days")
-            if vat is not None and isinstance(ttl, int) and not isinstance(ttl, bool):
+            if vat is None or not isinstance(ttl, int) or isinstance(ttl, bool) or not (1 <= ttl <= 3650):
+                invalid_verified_meta.append(
+                    {"id": fid, "reason": "verified fact requires valid verified_at (YYYY-MM-DD) and ttl_days (1..3650)"}
+                )
+            else:
                 expiry = vat + timedelta(days=ttl)
                 if expiry < ref_date:
                     expired.append(fid)
@@ -92,7 +105,7 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
     total_items = len(facts) + len(decisions)
     tag_coverage_pct = round((total_tagged / total_items) * 100.0, 1) if total_items else 100.0
 
-    critical_issues = len(weak_sources)
+    critical_issues = len(weak_sources) + len(invalid_verified_meta)
     medium_issues = len(expired) + len(non_primary_hints)
     verdict = "LOLOS" if critical_issues == 0 and len(expired) == 0 else (
         "PERLU REVISI" if critical_issues > 0 else "PERLU REFRESH_TTL"
@@ -101,6 +114,7 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
     return {
         "verifier": "evidence_audit",
         "as_of_date": ref_date.isoformat(),
+        "warn_days": warn_days,
         "verdict": verdict,
         "summary": {
             **counts,
@@ -108,12 +122,14 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
             "expired_facts": len(expired),
             "expiring_soon_facts": len(expiring_soon),
             "weak_verified_sources": len(weak_sources),
+            "invalid_verified_metadata": len(invalid_verified_meta),
             "non_primary_source_warnings": len(non_primary_hints),
             "tag_coverage_pct": tag_coverage_pct,
         },
         "expired_ids": sorted(expired),
         "expiring_soon_ids": sorted(expiring_soon),
         "weak_sources": weak_sources,
+        "invalid_verified_metadata": invalid_verified_meta,
         "non_primary_warnings": non_primary_hints,
         "missing_tags_ids": sorted(missing_tags + decisions_without_tags),
         "counts": {"KRITIS": critical_issues, "SEDANG": medium_issues},
@@ -122,14 +138,20 @@ def audit_evidence(workspace: Path, reference_date: date | None = None, warn_day
 
 def _format_human(report: dict[str, Any]) -> str:
     s = report["summary"]
+    warn_days = report.get("warn_days", 14)
     lines = [
         f"VERIFIER: evidence_audit ({report['as_of_date']}) | Verdict: {report['verdict']}",
         f"- Fakta: {s['verified']} verified | {s['hypothesis']} hypothesis | {s['refuted']} refuted",
-        f"- Kesehatan TTL: {s['expired_facts']} expired | {s['expiring_soon_facts']} expiring <=14d",
+        f"- Kesehatan TTL: {s['expired_facts']} expired | {s['expiring_soon_facts']} expiring <={warn_days}d",
         f"- Keterlacakan Retrieval (tags): {s['tag_coverage_pct']}%",
     ]
     if report["weak_sources"]:
-        lines.append("- [KRITIS] Sumber lemah pada fakta verified: " + ", ".join(x["id"] for x in report["weak_sources"]))
+        lines.append("- [KRITIS] Sumber lemah/terlarang pada fakta verified: " + ", ".join(x["id"] for x in report["weak_sources"]))
+    if report.get("invalid_verified_metadata"):
+        lines.append(
+            "- [KRITIS] Fakta verified tanpa verified_at/ttl_days valid: "
+            + ", ".join(x["id"] for x in report["invalid_verified_metadata"])
+        )
     if report["expired_ids"]:
         lines.append("- [SEDANG] Fakta kedaluwarsa (perlu facts.refresh): " + ", ".join(report["expired_ids"]))
     if report["non_primary_warnings"]:

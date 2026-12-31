@@ -45,12 +45,17 @@ def _format_human(result: dict) -> str:
     if linked:
         lines.append("\n[1-HOP LINKED CONTEXT]")
         for rel in linked:
-            qflag = " [QUARANTINED_HYPOTHESIS]" if rel.get("quarantined_hypothesis") else ""
+            rflags: list[str] = []
+            if rel.get("quarantined_hypothesis"):
+                rflags.append("QUARANTINED_HYPOTHESIS")
+            if rel.get("expired"):
+                rflags.append("EXPIRED_TTL")
+            rflag_str = f" [{' | '.join(rflags)}]" if rflags else ""
             loc = rel["source_file"]
             if "line_start" in rel:
                 loc = f"{loc}:{rel['line_start']}-{rel['line_end']}"
             lines.append(
-                f"- [{rel['type']}:{rel['status']}] {rel['id']} ({rel['track']}) via {', '.join(rel['via'])}{qflag}"
+                f"- [{rel['type']}:{rel['status']}] {rel['id']} ({rel['track']}) via {', '.join(rel['via'])}{rflag_str}"
             )
             lines.append(f"  {rel['title']} ({loc})")
             if rel.get("content"):
