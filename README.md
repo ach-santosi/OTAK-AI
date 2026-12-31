@@ -36,10 +36,15 @@ Saat lahir keputusan, fakta terverifikasi, atau progres track, AI menulis **hany
 
 ---
 
-## 3 Pilar Berbasis Riset
-1. **Anti-Lupa (*Knowledge Triage* + *Delta-Only Writes*):** Memisahkan `constraints.json` (*verbatim*, dilarang dirangkum), `decisions.json`, `facts.json` vs `hypotheses`, `PROFILE.md`/`LESSONS.md`, dan `sessions/archive.md` (*append-only*).
+## 3 Pilar + 2 Lapisan Kedalaman (`v1.0.0`)
+1. **Anti-Lupa (*Knowledge Triage* + *Delta-Only Writes*):** Memisahkan `constraints.json` (*verbatim*, dilarang dirangkum), `decisions.json`, `facts.json` vs `hypotheses`, `PROFILE.md`/`LESSONS.md`, dan `sessions/archive.md` (*append-only* dengan auto-sharding `archive-partN.md` saat `> 500` baris).
 2. **Anti-Putar (*No Re-litigation Gate* + *Loop Breaker 2/2*):** Opsi `[REJECTED]` wajib menyertakan bukti & `reopen_condition`; kegagalan `2/2` atau `hypothesis_hash` identik otomatis memicu `ESCALATION_REQUIRED`.
 3. **Berani Menolak Berbasis Bukti (*Evidence-Gated Anti-Sycophancy*):** Alur `Klaim → Verifikasi → Putusan`, tahan tekanan multi-turn (*Anti-Flip Under Pressure*), larangan menolak tanpa data, dan karantina opini (*Anti-MIST*).
+4. **Hybrid Large-Scale Memory Retrieval (0 Server, 0 API Key):** *Write-time semantic expansion* (`tags` + `links`) + indeks statis `.ai/memory/search/` (`catalog.json`, `inverted_index.json`, `graph.json`, `archive_index.json`) untuk konektor mobile + mesin kueri lokal `scripts/query_memory.py` (Okapi BM25 + bobot status + *recency* + ekspansi graf 1-hop).
+5. **3-Layer Specialist Skills (*Progressive Disclosure*):**
+   - **L1 — Core Skill Router (`skills/<id>.md`, `<= 150` baris):** 7 talenta *composable* dengan `conflicts_with`.
+   - **L2 — Specialist Playbooks (`skills/<id>/playbooks/*.md`, `<= 220` baris, maks. 1 aktif):** 4 playbook senior (*architecture-security-debug*, *evidence-synthesis*, *unit-economics-strategy*, *tier3-adversarial-audit*).
+   - **L3 — Deterministic Verifiers (`scripts/verifiers/*.py`):** `unit_economics_calc.py`, `security_hygiene_audit.py`, dan `evidence_audit.py` (Python stdlib murni).
 
 ## Struktur Repositori (`v1.0.0`)
 | Path | Fungsi |
@@ -47,13 +52,14 @@ Saat lahir keputusan, fakta terverifikasi, atau progres track, AI menulis **hany
 | `core/` | 4 modul aturan sumber: `KERNEL.md`, `TIERS.md`, `EPISTEMIC.md`, `MEMORY_PROTOCOL.md` |
 | `dist/CORE_BUNDLE.md` | Gabungan terkompilasi `core/*.md` (`<= 8 KB`) untuk 1x baca cepat di mobile |
 | `bootstrap/` | `project-instruction.md` (`<= 1.800` kar.) & `cross-model-audit-prompt.md` (Tier 3) |
-| `registry/` | `skills.json` (CoSA `composable_with` & `conflicts_with`) + 6 JSON Schema kontrak |
-| `skills/` | 7 modul talenta *on-demand* (`<= 150` baris/file) |
-| `templates/user-workspace/` | Cetak biru lengkap `repo-proyek` privat + caller `brain-sync.yml` |
-| `scripts/` | `build_brain.py`, `validate_brain.py`, `merge_delta.py`, `build_dashboard.py`, `validate_workspace.py`, `sync_template.py` |
+| `registry/` | `skills.json` (CoSA `composable_with`, `conflicts_with`, & L2/L3 `playbooks`) + 6 JSON Schema kontrak |
+| `skills/` | 7 L1 skill routers (`<= 150` baris) + 4 L2 specialist playbooks (`<= 220` baris) |
+| `templates/user-workspace/` | Cetak biru lengkap `repo-proyek` privat + `.ai/memory/search/` + caller `brain-sync.yml` |
+| `scripts/` | `build_brain.py`, `validate_brain.py`, `merge_delta.py`, `build_dashboard.py`, `memory_search.py`, `query_memory.py`, `validate_workspace.py`, `sync_template.py` |
+| `scripts/verifiers/` | 3 L3 verifier deterministik: `unit_economics_calc.py`, `security_hygiene_audit.py`, `evidence_audit.py` |
 | `.github/workflows/` | `brain-ci.yml` (Layer 1 deterministik), `brain-eval.yml` (Layer 2 Promptfoo terisolasi), `rw-memory-sync.yml`, `rw-template-sync.yml` |
-| `evals/` | Konfigurasi Promptfoo + 4 suite perilaku (`anti-sycophancy`, `anti-loop`, `compaction`, `routing`) |
-| `tests/` | Unit test Python deterministik (0 dependensi eksternal) |
+| `evals/` | Konfigurasi Promptfoo + 5 suite perilaku (`anti-sycophancy`, `anti-loop`, `compaction`, `routing`, `specialist-depth`) |
+| `tests/` | Unit test & stress test Python deterministik (0 dependensi eksternal) |
 
 ## Validasi Lokal & Kontribusi
 ```bash

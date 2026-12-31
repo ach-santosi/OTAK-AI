@@ -16,7 +16,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from build_dashboard import _find_escalated_problems, atomic_write_text, render_workspace_artifacts
+from build_dashboard import (
+    _find_escalated_problems,
+    atomic_write_text,
+    render_search_artifacts,
+    render_workspace_artifacts,
+)
+from memory_search import MAX_ARCHIVE_LINES, plan_archive_writes
 from validate_workspace import (
     FORBIDDEN_VERIFIED_SOURCES,
     validate_constraints,
@@ -131,6 +137,12 @@ def _format_archive_entry(delta: dict[str, Any], payload: dict[str, Any]) -> str
         f"## `[{session_id}]` {created} — {title} (`{track}`)",
         f"- **Delta ID:** `{delta['delta_id']}` (`{delta['source_platform']}`)",
     ]
+    tags = payload.get("tags")
+    if isinstance(tags, list) and tags:
+        lines.append("- **Tags:** " + ", ".join(f"`{str(t).strip()}`" for t in tags if str(t).strip()))
+    links = payload.get("links")
+    if isinstance(links, list) and links:
+        lines.append("- **Links:** " + ", ".join(f"`{str(lk).strip()}`" for lk in links if str(lk).strip()))
     if summary:
         lines.append(f"- **Ringkasan:** {summary}")
     open_items = payload.get("open_items")
@@ -154,6 +166,7 @@ def merge_inbox(
     workspace: Path,
     dry_run: bool = False,
     reference_date: date | None = None,
+    max_archive_lines: int = MAX_ARCHIVE_LINES,
 ) -> tuple[bool, list[str]]:
     workspace = workspace.resolve()
     inbox_dir = workspace / ".ai" / "inbox"
@@ -356,6 +369,10 @@ def merge_inbox(
                             errors.append(f"{op_label}: Anti-MIST violation — invalid verified source '{src}'.")
                             continue
                         match["source"] = src
+                    if "tags" in payload:
+                        match["tags"] = payload["tags"]
+                    if "links" in payload:
+                        match["links"] = payload["links"]
                 elif action == "revoke":
                     fid = payload.get("id")
                     match = next((f for f in facts["items"] if f.get("id") == fid), None)
@@ -523,6 +540,19 @@ def merge_inbox(
     if not ok_render:
         return False, render_msgs
 
+    archive_writes = plan_archive_writes(
+        workspace,
+        archive_text,
+        archive_appends,
+        max_lines=max_archive_lines,
+    )
+    search_files = render_search_artifacts(
+        workspace,
+        reference_date=reference_date,
+        state_override=proposed_state,
+        archive_overrides=archive_writes if archive_writes else None,
+    )
+
     if dry_run:
         return True, [
             f"DRY-RUN OK: {len(parsed_deltas)} delta(s) validated "
@@ -545,15 +575,16 @@ def merge_inbox(
         if slug in new_tracks and not notes_path.is_file():
             staged_writes[f"tracks/{slug}/notes.md"] = f"# Track: {state['title']} (`{slug}`)\n\n## Catatan Kerja\n"
 
-    if archive_appends:
-        base = archive_text if archive_text.endswith("\n") else archive_text + "\n"
-        staged_writes[".ai/sessions/archive.md"] = base + "".join(archive_appends)
+    for rel_archive_path, content in archive_writes.items():
+        staged_writes[rel_archive_path] = content
 
     if lessons_appends:
         base = lessons_text if lessons_text.endswith("\n") else lessons_text + "\n"
         staged_writes["LESSONS.md"] = base + "".join(lessons_appends)
 
     staged_writes[".ai/memory/index.json"] = index_text
+    for rel_search_path, content in search_files.items():
+        staged_writes[rel_search_path] = content
     staged_writes["DASHBOARD.md"] = dashboard_text
 
     staged_moves = [
@@ -581,7 +612,7 @@ def merge_inbox(
     return True, recovered_messages + [
         f"MERGED: {len(parsed_deltas)} delta(s) applied to memory "
         f"({len(duplicate_files_to_drop)} identical duplicate skipped).",
-        f"BUILT: DASHBOARD.md {render_msgs[0]} & .ai/memory/index.json.",
+        f"BUILT: DASHBOARD.md {render_msgs[0]}, .ai/memory/index.json, & .ai/memory/search/.",
     ]
 
 

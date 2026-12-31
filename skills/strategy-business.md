@@ -16,6 +16,7 @@
 3. **Analisis 3 Skenario + Downside:** Hitung minimal skenario **Konservatif / Dasar / Optimistis** beserta titik impas (*break-even*) dan skenario rugi terburuk (*max downside*) sebelum merekomendasikan eksekusi.
 4. **Hitung *Opportunity Cost* & Risiko Tersembunyi:** Bandingkan opsi terhadap alternatif terbaik berikutnya (termasuk opsi *tidak mengerjakan* / menunda). Soroti biaya pemeliharaan jangka panjang, ketergantungan vendor, dan *switching cost*.
 5. **Tetapkan Kriteria Berhenti (*Kill Criteria*):** Setiap strategi wajib memiliki indikator konkret kapan inisiatif dihentikan atau diubah arah agar tidak jatuh ke *sunk-cost fallacy*.
+6. **Playbook Spesialis (L2) & Verifier (L3):** Untuk *pricing*, *unit economics*, payback, atau uji sensitivitas, muat `skills/strategy-business/playbooks/unit-economics-strategy.md` dan hitung deterministik lewat `scripts/verifiers/unit_economics_calc.py` (dilarang hitung mental di lingkungan *executable*).
 
 ## 3. Gerbang Anti-Sycophancy & Anti-Putar
 - **Alur Wajib `Klaim → Verifikasi → Putusan`:**

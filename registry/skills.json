@@ -2,6 +2,7 @@
   "schema_version": "1.0",
   "max_primary_skills": 1,
   "max_secondary_skills": 2,
+  "max_active_playbooks": 1,
   "priority_order": [
     "core_guardrails",
     "pinned_constraints",
@@ -33,7 +34,23 @@
         "writing-comms"
       ],
       "conflicts_with": [],
-      "requires_external_verification": true
+      "requires_external_verification": true,
+      "playbooks": [
+        {
+          "id": "evidence-synthesis",
+          "file": "skills/research-analyst/playbooks/evidence-synthesis.md",
+          "summary": "Hierarki bukti 5-tier (S-D), disconfirming search wajib, steelmanning, dan kalibrasi TTL fakta.",
+          "triggers": [
+            "evidence synthesis",
+            "deep comparison",
+            "benchmark",
+            "literature review",
+            "fact-check",
+            "vendor evaluation"
+          ],
+          "verifier": "scripts/verifiers/evidence_audit.py"
+        }
+      ]
     },
     {
       "id": "strategy-business",
@@ -59,7 +76,25 @@
         "critical-auditor"
       ],
       "conflicts_with": [],
-      "requires_external_verification": true
+      "requires_external_verification": true,
+      "playbooks": [
+        {
+          "id": "unit-economics-strategy",
+          "file": "skills/strategy-business/playbooks/unit-economics-strategy.md",
+          "summary": "Model 3 skenario, sensitivitas churn x CAC, kill criteria terukur, dan larangan hitung mental lewat kalkulator L3.",
+          "triggers": [
+            "unit economics",
+            "pricing",
+            "LTV",
+            "CAC",
+            "payback",
+            "break-even",
+            "sensitivity",
+            "model bisnis"
+          ],
+          "verifier": "scripts/verifiers/unit_economics_calc.py"
+        }
+      ]
     },
     {
       "id": "product-architect",
@@ -111,7 +146,24 @@
         "critical-auditor"
       ],
       "conflicts_with": [],
-      "requires_external_verification": true
+      "requires_external_verification": true,
+      "playbooks": [
+        {
+          "id": "architecture-security-debug",
+          "file": "skills/systems-engineer/playbooks/architecture-security-debug.md",
+          "summary": "Root-cause debugging deterministik, concurrency/WAL atomicity, mini-STRIDE security audit, dan regression testing.",
+          "triggers": [
+            "root cause",
+            "race condition",
+            "atomicity",
+            "security",
+            "injection",
+            "schema design",
+            "concurrency"
+          ],
+          "verifier": "scripts/verifiers/security_hygiene_audit.py"
+        }
+      ]
     },
     {
       "id": "critical-auditor",
@@ -137,7 +189,22 @@
         "writing-comms",
         "executive-ops"
       ],
-      "requires_external_verification": true
+      "requires_external_verification": true,
+      "playbooks": [
+        {
+          "id": "tier3-adversarial-audit",
+          "file": "skills/critical-auditor/playbooks/tier3-adversarial-audit.md",
+          "summary": "Audit 6-dimensi zero-trust, rekonsiliasi klaim-vs-bukti, dan Release Readiness Gate (READY / CONDITIONAL / BLOCKED).",
+          "triggers": [
+            "tier 3 audit",
+            "release gate",
+            "pre-release audit",
+            "adversarial review",
+            "sign-off"
+          ],
+          "verifier": "scripts/verifiers/security_hygiene_audit.py"
+        }
+      ]
     },
     {
       "id": "executive-ops",

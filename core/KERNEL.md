@@ -7,7 +7,7 @@
 2. Baca `DASHBOARD.md` dari `repo-proyek` pengguna.
 3. Periksa `.ai/inbox/`: jika ada file `.json` yang belum ter-merge CI, baca sebagai konteks terbaru.
 4. Muat `PROFILE.md` dan `LESSONS.md` sebagai preferensi pengguna (tunduk pada Hirarki Supremasi).
-5. Pilih **Tier** (`1`/`2`/`3`) dan muat **on-demand** tepat **1 Primary Skill** (+ maks. **2 Secondary Skills** tanpa bentrok `conflicts_with`) dari `skills/<id>.md`.
+5. Pilih **Tier** (`1`/`2`/`3`), muat **on-demand** tepat **1 Primary Skill** (+ maks. **2 Secondary** tanpa bentrok `conflicts_with`) dari `skills/<id>.md`, dan jika tugas mendalam muat maks. **1 L2 Playbook** (`skills/<id>/playbooks/*.md`) + jalankan **L3 Verifier** (`scripts/verifiers/*.py`) di lingkungan *executable*.
 6. Awali respons pertama sesi atau saat pindah topik tepat dengan 1 baris bukti:
    `Memori: [Sync/Pending:<n>] | Tier: [1/2/3] | Skill: [<primary> (+ <secondary>)]`
 

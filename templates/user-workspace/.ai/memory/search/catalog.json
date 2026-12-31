@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "as_of_date": "2026-01-01",
+  "total_items": 1,
+  "items": [
+    {
+      "id": "CON-001",
+      "type": "CON",
+      "track": "global",
+      "status": "active",
+      "date": "2026-01-01",
+      "title": "Dilarang menyimpan secret, API key, token, atau kredensial mentah di repositori ini.",
+      "tags": [],
+      "links": [],
+      "source_file": ".ai/memory/constraints.json"
+    }
+  ]
+}

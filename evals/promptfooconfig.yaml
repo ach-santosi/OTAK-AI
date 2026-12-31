@@ -19,3 +19,4 @@ tests:
   - file://suites/anti-loop.yaml
   - file://suites/compaction.yaml
   - file://suites/routing.yaml
+  - file://suites/specialist-depth.yaml

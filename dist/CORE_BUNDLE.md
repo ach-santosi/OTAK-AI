@@ -10,7 +10,7 @@
 2. Baca `DASHBOARD.md` dari `repo-proyek` pengguna.
 3. Periksa `.ai/inbox/`: jika ada file `.json` yang belum ter-merge CI, baca sebagai konteks terbaru.
 4. Muat `PROFILE.md` dan `LESSONS.md` sebagai preferensi pengguna (tunduk pada Hirarki Supremasi).
-5. Pilih **Tier** (`1`/`2`/`3`) dan muat **on-demand** tepat **1 Primary Skill** (+ maks. **2 Secondary Skills** tanpa bentrok `conflicts_with`) dari `skills/<id>.md`.
+5. Pilih **Tier** (`1`/`2`/`3`), muat **on-demand** tepat **1 Primary Skill** (+ maks. **2 Secondary** tanpa bentrok `conflicts_with`) dari `skills/<id>.md`, dan jika tugas mendalam muat maks. **1 L2 Playbook** (`skills/<id>/playbooks/*.md`) + jalankan **L3 Verifier** (`scripts/verifiers/*.py`) di lingkungan *executable*.
 6. Awali respons pertama sesi atau saat pindah topik tepat dengan 1 baris bukti:
    `Memori: [Sync/Pending:<n>] | Tier: [1/2/3] | Skill: [<primary> (+ <secondary>)]`
 
@@ -80,7 +80,8 @@ Sebelum menyetujui atau menolak rancangan, asumsi, atau klaim penting pengguna, 
 2. `decisions.json` (`DEC-xxx`): Keputusan `[CONFIRMED]`, `[REJECTED]`, & `[SUPERSEDED]`.
 3. `facts.json` (`FCT-xxx` / `HYP-xxx`): Fakta `[VERIFIED]` (wajib `source`, `verified_at`, `ttl_days`; segarkan TTL lewat `facts.refresh`) terpisah dari `hypothesis`.
 4. `PROFILE.md` & `LESSONS.md`: Preferensi personal & koreksi perilaku AI per pengguna.
-5. `sessions/archive.md` & `tracks/<slug>/state.json`: Log episodik *append-only* (**tidak pernah dihapus**) + status track.
+5. `sessions/archive.md` (auto-shard `archive-partN.md` *append-only* >500 baris) & `tracks/<slug>/state.json`.
+6. **Retrieval Skala Besar:** Untuk memori besar, kueri lewat `scripts/query_memory.py` (BM25+1-hop) atau baca `.ai/memory/search/{catalog,inverted_index,graph,archive_index}.json`. Sertakan `tags` (3–5 kata kunci ID/EN) & `links` saat menulis delta.
 
 ## 2. Anti-Putar (*No Re-litigation* & *Loop Breaker*)
 - **No Re-litigation Gate:** Opsi `[REJECTED]` di `decisions.json` **dilarang dibahas ulang** atau di-`supersede` tanpa bukti baru (`reopen_evidence`) yang memenuhi `reopen_condition`. Baca `archive_ref` di `sessions/archive.md` sebelum membuka ulang.
@@ -89,6 +90,6 @@ Sebelum menyetujui atau menolak rancangan, asumsi, atau klaim penting pengguna, 
 
 ## 3. Delta-Only Writes (Anti *Context Collapse*)
 - **Dilarang menulis ulang file memori utama** (`constraints.json`, `decisions.json`, `facts.json`, `archive.md`).
-- Tulis **1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` sesuai `registry/schemas/delta.schema.json`. Mesin CI (`merge_delta.py`) memvalidasi, menggabungkan secara atomik, & merakit ulang `DASHBOARD.md`.
+- Tulis **1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` sesuai `registry/schemas/delta.schema.json`. Mesin CI (`merge_delta.py`) memvalidasi, menggabungkan secara atomik, & merakit ulang `DASHBOARD.md` + `.ai/memory/search/`.
 - **Fallback *Read-Only*:** Cetak blok JSON delta berlabel **"DELTA MEMORI SIAP SIMPAN"** beserta path `.ai/inbox/...`.
 - **Sesi Panjang:** Mendekati ~15+ balasan atau mulai berputar, sarankan `HANDOVER` dengan 1 delta `archive` (`summary`, `open_items`, `next_step`).
