@@ -1,4 +1,4 @@
-# OTAK-AI (v1 — Milestone 1)
+# OTAK-AI (v1 — Milestone 2)
 
 **Otak publik modular** untuk membangun asisten AI multi-talenta yang **anti-lupa**, **anti-putar**, dan **berani menolak berbasis bukti & data** — dirancang untuk bekerja lintas **ChatGPT, Claude, dan Antigravity** (nyaman dari iPhone/iPad).
 
@@ -11,19 +11,20 @@
 2. **Anti-Putar (*No Re-litigation Gate* + *Loop Breaker 2/2*):** Opsi `[REJECTED]` wajib punya bukti & `reopen_condition`; hipotesis gagal dilacak *fingerprint*-nya hingga batas `2/2` → otomatis memicu `ESCALATION_REQUIRED`.
 3. **Berani Menolak Berbasis Bukti (*Evidence-Gated Anti-Sycophancy*):** Alur wajib `Klaim → Verifikasi → Putusan`, tahan tekanan multi-turn (*Anti-Flip Under Pressure*), larangan menolak tanpa data, dan karantina opini (*Anti-MIST*).
 
-## Struktur Milestone 1 (Aktif)
+## Struktur Aktif (Milestone 1 & 2)
 | Path | Fungsi |
 | :--- | :--- |
 | `core/` | 4 modul aturan sumber: `KERNEL.md`, `TIERS.md`, `EPISTEMIC.md`, `MEMORY_PROTOCOL.md` |
 | `dist/CORE_BUNDLE.md` | Gabungan terkompilasi `core/*.md` untuk 1x baca cepat di mobile |
 | `bootstrap/` | `project-instruction.md` (<= 1.800 kar. untuk ChatGPT/Claude) & `cross-model-audit-prompt.md` (Tier 3) |
 | `registry/skills.json` | Katalog 7 skill inti dengan `triggers`, `composable_with`, & `conflicts_with` |
+| `skills/` | 7 modul talenta *on-demand* (<= 150 baris/file): `research-analyst`, `strategy-business`, `product-architect`, `systems-engineer`, `critical-auditor`, `executive-ops`, `writing-comms` |
 | `registry/schemas/` | 6 JSON Schema kontrak `repo-proyek` |
 | `scripts/` & `tests/` | `build_brain.py`, `validate_brain.py`, & unit test deterministik |
 
 ## Validasi Lokal
 ```bash
-python3 scripts/build_brain.py
+python3 scripts/build_brain.py --check
 python3 scripts/validate_brain.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```

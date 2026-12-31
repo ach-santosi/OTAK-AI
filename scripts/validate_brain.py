@@ -13,6 +13,15 @@ from build_brain import MAX_BUNDLE_BYTES, compile_bundle
 
 MAX_AGENTS_BYTES = 24000
 MAX_BOOTSTRAP_CHARS = 1800
+MAX_SKILL_LINES = 150
+
+REQUIRED_SKILL_HEADINGS = (
+    "## 1. Peran & Cakupan",
+    "## 2. Protokol Eksekusi",
+    "## 3. Gerbang Anti-Sycophancy & Anti-Putar",
+    "## 4. Aturan Komposisi & Resolusi Konflik",
+    "## 5. Format Output & Delta Memori",
+)
 
 REQUIRED_SCHEMAS = (
     "config.schema.json",
@@ -37,7 +46,7 @@ def extract_fenced_markdown(text: str) -> str | None:
     return match.group(1) if match else None
 
 
-def validate_brain(root: Path, require_skill_files: bool = False) -> list[str]:
+def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
     errors: list[str] = []
 
     # 1. AGENTS.md size limit (Antigravity 24 KB hard cap)
@@ -76,7 +85,7 @@ def validate_brain(root: Path, require_skill_files: bool = False) -> list[str]:
                 f"bootstrap/project-instruction.md copy block is {len(block)} chars (limit: {MAX_BOOTSTRAP_CHARS})."
             )
 
-    # 4. registry/skills.json validation & CoSA symmetric conflict check
+    # 4. registry/skills.json validation, CoSA symmetry & skill module checks
     skills_registry_path = root / "registry" / "skills.json"
     if not skills_registry_path.is_file():
         errors.append("Missing registry/skills.json.")
@@ -96,6 +105,7 @@ def validate_brain(root: Path, require_skill_files: bool = False) -> list[str]:
                 if len(ids) != len(set(ids)):
                     errors.append("Duplicate skill IDs found in registry/skills.json.")
                 skill_map = {s["id"]: s for s in skills if isinstance(s, dict) and "id" in s}
+                registered_files: set[Path] = set()
 
                 for sid, skill in skill_map.items():
                     for field in ("name", "file", "summary", "triggers", "default_tier", "composable_with", "conflicts_with"):
@@ -116,17 +126,55 @@ def validate_brain(root: Path, require_skill_files: bool = False) -> list[str]:
                         elif ref not in skill_map:
                             errors.append(f"Skill '{sid}' references unknown skill '{ref}'.")
 
-                    # Enforce symmetry for conflicts_with
+                    # Enforce symmetry for conflicts_with & composable_with
                     for cid in conflicts:
                         if cid in skill_map and sid not in skill_map[cid].get("conflicts_with", []):
                             errors.append(
                                 f"Asymmetric conflict: '{sid}' conflicts_with '{cid}', but '{cid}' does not list '{sid}'."
                             )
+                    for cid in composable:
+                        if cid in skill_map and sid not in skill_map[cid].get("composable_with", []):
+                            errors.append(
+                                f"Asymmetric composability: '{sid}' composable_with '{cid}', but '{cid}' does not list '{sid}'."
+                            )
 
-                    if require_skill_files:
+                    if "file" in skill:
+                        registered_files.add(Path(skill["file"]))
+
+                    if require_skill_files and "file" in skill:
                         skill_file = root / skill["file"]
                         if not skill_file.is_file():
                             errors.append(f"Missing skill file for '{sid}': {skill['file']}")
+                        else:
+                            skill_text = skill_file.read_text(encoding="utf-8")
+                            line_count = len(skill_text.splitlines())
+                            if line_count > MAX_SKILL_LINES:
+                                errors.append(
+                                    f"Skill file '{skill['file']}' has {line_count} lines (limit: {MAX_SKILL_LINES})."
+                                )
+                            expected_id_tag = f"**ID:** `{sid}`"
+                            expected_tier_tag = f"**Default Tier:** `{skill.get('default_tier')}`"
+                            if expected_id_tag not in skill_text:
+                                errors.append(
+                                    f"Skill file '{skill['file']}' missing metadata tag: {expected_id_tag}"
+                                )
+                            if expected_tier_tag not in skill_text:
+                                errors.append(
+                                    f"Skill file '{skill['file']}' missing metadata tag: {expected_tier_tag}"
+                                )
+                            for heading in REQUIRED_SKILL_HEADINGS:
+                                if heading not in skill_text:
+                                    errors.append(
+                                        f"Skill file '{skill['file']}' missing required section '{heading}'."
+                                    )
+
+                if require_skill_files:
+                    skills_dir = root / "skills"
+                    if skills_dir.is_dir():
+                        for md_file in sorted(skills_dir.glob("*.md")):
+                            rel_skill = md_file.relative_to(root)
+                            if rel_skill not in registered_files:
+                                errors.append(f"Unregistered skill file found: {rel_skill}")
 
     # 5. JSON Schemas presence & valid JSON
     schemas_dir = root / "registry" / "schemas"
@@ -166,10 +214,21 @@ def validate_brain(root: Path, require_skill_files: bool = False) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate OTAK-AI repository integrity")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
-    parser.add_argument("--require-skill-files", action="store_true", help="Fail if skills/*.md files do not exist yet")
+    parser.add_argument(
+        "--require-skill-files",
+        action="store_true",
+        default=True,
+        help="Require all skills/*.md files to exist and pass structural/budget checks (default: enabled)",
+    )
+    parser.add_argument(
+        "--allow-missing-skills",
+        action="store_true",
+        help="Skip skills/*.md presence and content checks (bootstrap/early dev only)",
+    )
     args = parser.parse_args(argv)
 
-    errors = validate_brain(args.root.resolve(), require_skill_files=args.require_skill_files)
+    require_skills = args.require_skill_files and not args.allow_missing_skills
+    errors = validate_brain(args.root.resolve(), require_skill_files=require_skills)
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
