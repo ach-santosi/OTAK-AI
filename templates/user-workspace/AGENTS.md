@@ -8,12 +8,12 @@
 3. Periksa `.ai/inbox/`: jika ada file `.json` yang belum ter-merge ke `.ai/inbox/processed/`, baca isinya sebagai konteks delta terbaru.
 4. Muat `PROFILE.md` dan `LESSONS.md` sebagai preferensi pengguna (tunduk pada `Core > Pinned CON > Primary > Secondary > User Prefs`).
 5. Muat **on-demand** tepat 1 Primary Skill (+ maks. 2 Secondary Skills tanpa konflik) dari `skills/<id>.md` di `brain_repo`. Untuk analisis mendalam, muat maks. 1 **L2 Specialist Playbook** (`skills/<id>/playbooks/*.md`) dan jalankan **L3 Verifier** (`scripts/verifiers/*.py`) di lingkungan *executable*.
-6. Untuk mencari memori lama saat arsip sudah besar, jalankan `scripts/query_memory.py --workspace . --q "<topik>"` (BM25 + 1-hop graph) atau baca indeks statis `.ai/memory/search/{catalog,inverted_index,graph,archive_index}.json`.
+6. Untuk mencari memori lama saat arsip sudah besar, jalankan `scripts/query_memory.py --workspace . --q "<topik>" --hops 2` (BM25 + sinonim ID↔EN + fuzzy + graf 1–2 hop) atau baca indeks statis `.ai/memory/search/{catalog,inverted_index,graph,archive_index}.json`.
 7. Mulai respons pertama sesi atau saat ganti topik dengan 1 baris bukti:
    `Memori: [Sync/Pending:<n>] | Tier: [1/2/3] | Skill: [<primary> (+ <secondary>)]`
 
 ## Aturan Tulis Memori (Delta-Only Writes)
 - **Dilarang menulis ulang langsung** `.ai/memory/*.json`, `.ai/memory/search/*.json`, `DASHBOARD.md`, atau `.ai/sessions/archive*.md`.
-- Tulis **hanya 1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` sesuai `registry/schemas/delta.schema.json` (sertakan `tags` 3–5 kata kunci ID/EN & `links` bila relevan).
+- Di lingkungan *executable* (Antigravity/CLI), wajib tulis delta lewat `scripts/emit_delta.py` (validasi skema + *dry-run merge* otomatis) ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` (sertakan `tags` 3–5 kata kunci ID/EN & `links` bila relevan).
 - Workflow `.github/workflows/brain-sync.yml` akan otomatis memvalidasi, menggabungkan delta, melakukan auto-sharding arsip *append-only* (`> 500` baris), dan merakit ulang `DASHBOARD.md` + `.ai/memory/search/`.
-- Jika konektor bersifat *read-only*, cetak blok JSON delta berlabel **"DELTA MEMORI SIAP SIMPAN"** beserta target path `.ai/inbox/...`.
+- Jika konektor bersifat *read-only*, cetak blok JSON delta berlabel **"DELTA MEMORI SIAP SIMPAN"** beserta target path `.ai/inbox/...` (atau jalankan `scripts/emit_delta.py --print-only`).

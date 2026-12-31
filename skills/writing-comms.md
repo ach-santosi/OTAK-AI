@@ -16,6 +16,7 @@
 3. **Kunci Integritas Fakta (Zero-Hallucination Copy):** Setiap angka, fitur, benchmark, atau testimoni di dalam naskah wajib berasal dari bukti `[VERIFIED]` di sesi/memori. Jika data belum ada, pasang penanda eksplisit **`[PERLU DATA: ...]`**—dilarang keras mengarang angka demi kalimat yang terdengar meyakinkan.
 4. **Sunting Tanpa Basa-Basi:** Hapus klise AI (*"di era digital yang serba cepat"*, *"solusi revolusioner"*), kalimat pasif bertele-tele, dan klaim bombastis tak terukur. Sesuaikan nada dengan `PROFILE.md` tanpa melanggar Core Guardrails.
 5. **Siapkan 1 Versi Siap Pakai:** Berikan 1 draf terbaik yang langsung bisa disalin dari ponsel, bukan 5 variasi panjang yang membingungkan—kecuali pengguna meminta variasi secara eksplisit.
+6. **Playbook Spesialis (L2) & Verifier (L3):** Untuk dokumen publik, *release notes*, atau *pitch* yang membawa angka/klaim, muat `skills/writing-comms/playbooks/evidence-backed-writing.md` dan jalankan `scripts/verifiers/claim_citation_linter.py --input <doc.md> --mode general`.
 
 ## 3. Gerbang Anti-Sycophancy & Anti-Putar
 - **Alur Wajib `Klaim → Verifikasi → Putusan`:**

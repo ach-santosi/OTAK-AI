@@ -13,6 +13,7 @@ import math
 import re
 from collections import Counter
 from datetime import date, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -135,6 +136,63 @@ STATUS_WEIGHTS: dict[tuple[str, str], float] = {
     ("HYP", "refuted"): 0.45,
     ("SESSION", "archived"): 1.00,
 }
+
+# Bilingual ID <-> EN domain synonym groups for zero-server semantic recall expansion
+SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("biaya", "cost", "fee", "harga", "price", "pricing", "tarif"),
+    ("keamanan", "security", "auth", "secret", "token", "kredensial", "credential"),
+    ("memori", "memory", "arsip", "archive", "riwayat", "history"),
+    ("pencarian", "search", "retrieval", "indeks", "index", "kueri", "query"),
+    ("keputusan", "decision", "tolak", "reject", "rejected", "setuju", "confirm", "confirmed"),
+    ("fakta", "fact", "bukti", "evidence", "sumber", "source"),
+    ("latensi", "latency", "kecepatan", "speed", "performa", "performance"),
+    ("risiko", "risk", "celah", "vulnerability", "bug", "error", "galat"),
+    ("strategi", "strategy", "bisnis", "business", "margin", "profit", "untung", "rugi"),
+    ("produk", "product", "fitur", "feature", "scope", "lingkup", "mvp", "prd"),
+    ("pembayaran", "payment", "qris", "settlement", "gateway", "transaksi"),
+    ("uji", "test", "audit", "verifikasi", "verify", "validasi", "validate"),
+    ("arsitektur", "architecture", "sistem", "system", "skema", "schema"),
+    ("prioritas", "priority", "jadwal", "schedule", "rapat", "meeting", "handover"),
+    ("tulisan", "writing", "dokumen", "document", "naskah", "draft", "presentasi", "pitch"),
+)
+
+SYNONYM_MAP: dict[str, frozenset[str]] = {}
+for _grp in SYNONYM_GROUPS:
+    _gset = frozenset(_grp)
+    for _word in _grp:
+        SYNONYM_MAP[_word] = SYNONYM_MAP.get(_word, frozenset()) | (_gset - {_word})
+
+
+def _char_trigrams(token: str) -> set[str]:
+    padded = f"^{token}$"
+    if len(padded) < 3:
+        return {padded}
+    return {padded[i : i + 3] for i in range(len(padded) - 2)}
+
+
+def _fuzzy_vocab_matches(term: str, vocab: list[str], min_sim: float = 0.55, max_hits: int = 3) -> list[tuple[str, float]]:
+    """Find typo/morphology-tolerant vocabulary matches using char 3-gram Jaccard + SequenceMatcher."""
+    if len(term) < 4 or term.isdigit():
+        return []
+    t_tri = _char_trigrams(term)
+    t_len = len(term)
+    scored: list[tuple[float, str]] = []
+    for cand in vocab:
+        if cand == term or abs(len(cand) - t_len) > 2 or len(cand) < 4:
+            continue
+        c_tri = _char_trigrams(cand)
+        inter = len(t_tri & c_tri)
+        if inter == 0:
+            continue
+        jaccard = inter / len(t_tri | c_tri)
+        if jaccard >= min_sim:
+            scored.append((jaccard, cand))
+        else:
+            seq_ratio = SequenceMatcher(None, term, cand).ratio()
+            if seq_ratio >= 0.78:
+                scored.append((seq_ratio * 0.85, cand))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [(cand, sim) for sim, cand in scored[:max_hits]]
 
 
 def _parse_iso_date(value: str | None) -> date | None:
@@ -818,28 +876,46 @@ def query_workspace(
     b = 0.75
     scores: dict[str, float] = {}
     matched_terms: dict[str, list[str]] = {}
+    vocab_list = list(postings.keys())
 
-    for term in query_terms:
+    def _score_term(term: str, weight_mult: float, label: str) -> None:
         posting = postings.get(term)
         if not posting:
-            continue
+            return
         df = int(df_map.get(term, len(posting)))
         idf = math.log(1.0 + (doc_count - df + 0.5) / (df + 0.5))
         for doc_id, tf in posting.items():
             dl = float(doc_lengths.get(doc_id, 1))
             bm25 = idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / avg_dl))))
-            scores[doc_id] = scores.get(doc_id, 0.0) + bm25
-            matched_terms.setdefault(doc_id, []).append(term)
+            scores[doc_id] = scores.get(doc_id, 0.0) + (bm25 * weight_mult)
+            matched_terms.setdefault(doc_id, []).append(label)
+
+    # 1. Exact BM25 terms + bilingual ID<->EN synonym expansion + 3-gram fuzzy typo fallback
+    seen_synonyms: set[str] = set()
+    query_term_set = set(query_terms)
+    for term in query_terms:
+        if term in postings:
+            _score_term(term, 1.0, term)
+        else:
+            for cand, sim in _fuzzy_vocab_matches(term, vocab_list):
+                if cand not in query_term_set:
+                    _score_term(cand, round(0.45 * sim, 4), f"fuzzy:{cand}")
+
+        for syn in SYNONYM_MAP.get(term, ()):
+            if syn not in query_term_set and syn not in seen_synonyms and syn in postings:
+                seen_synonyms.add(syn)
+                _score_term(syn, 0.55, f"syn:{syn}")
 
     # Exact tag match bonus
     q_lower = normalize_tag(query)
-    candidate_tags = set(query_tokens)
+    candidate_tags = set(query_tokens) | seen_synonyms
     if q_lower:
         candidate_tags.add(q_lower)
     for tag, doc_ids in tags_index.items():
         if tag in candidate_tags or (norm_tag_filter and tag == norm_tag_filter):
+            bonus = 1.75 if (tag in query_term_set or tag == q_lower or tag == norm_tag_filter) else 0.9
             for doc_id in doc_ids:
-                scores[doc_id] = scores.get(doc_id, 0.0) + 1.75
+                scores[doc_id] = scores.get(doc_id, 0.0) + bonus
                 matched_terms.setdefault(doc_id, []).append(f"tag:{tag}")
 
     # Allow tag-only or track-only browsing when query is empty
@@ -908,49 +984,60 @@ def query_workspace(
     top_hits = ranked[: max(1, top_k)]
     top_ids = {h["id"] for h in top_hits}
 
-    # 1-hop graph expansion ranked by parent hit rank + authority weight
+    # 1-hop (and optional 2-hop) graph expansion ranked by (hop_distance, parent_hit_rank, -authority_weight, id)
     linked_context: list[dict[str, Any]] = []
     if hops > 0 and top_hits:
         seen_related: dict[str, dict[str, Any]] = {}
-        rank_keys: dict[str, tuple[int, float, str]] = {}
+        rank_keys: dict[str, tuple[int, int, float, str]] = {}
+
+        def _add_neighbor(target_id: str, hop_dist: int, parent_rank: int, via_label: str) -> None:
+            if target_id in top_ids or target_id not in items_by_id:
+                return
+            target_item = items_by_id[target_id]
+            ttype = str(target_item.get("type", ""))
+            tstatus = str(target_item.get("status", ""))
+            t_expired = _is_catalog_item_expired(target_item, eff_ref_date)
+            t_weight = STATUS_WEIGHTS.get((ttype, tstatus), 1.0) * (0.72 if t_expired else 1.0)
+            cand_key = (hop_dist, parent_rank, -t_weight, target_id)
+            entry = seen_related.get(target_id)
+            if entry is None:
+                rel_obj: dict[str, Any] = {
+                    "id": target_id,
+                    "hop": hop_dist,
+                    "type": ttype,
+                    "status": tstatus,
+                    "track": target_item.get("track", ""),
+                    "date": target_item.get("date", ""),
+                    "title": target_item.get("title", ""),
+                    "expired": t_expired,
+                    "quarantined_hypothesis": ttype == "HYP",
+                    "via": [via_label],
+                    "source_file": target_item.get("source_file", ""),
+                }
+                if "line_start" in target_item:
+                    rel_obj["line_start"] = target_item["line_start"]
+                    rel_obj["line_end"] = target_item["line_end"]
+                if include_content:
+                    rel_obj["content"] = _load_item_content(workspace, target_item, caches)
+                seen_related[target_id] = rel_obj
+                rank_keys[target_id] = cand_key
+            else:
+                if via_label not in entry["via"]:
+                    entry["via"].append(via_label)
+                if cand_key < rank_keys[target_id]:
+                    rank_keys[target_id] = cand_key
+                    entry["hop"] = hop_dist
+
         for hit_rank, hit in enumerate(top_hits):
             for edge in adjacency.get(hit["id"], []):
-                target_id = edge["target"]
-                if target_id in top_ids or target_id not in items_by_id:
-                    continue
-                target_item = items_by_id[target_id]
-                ttype = str(target_item.get("type", ""))
-                tstatus = str(target_item.get("status", ""))
-                t_expired = _is_catalog_item_expired(target_item, eff_ref_date)
-                t_weight = STATUS_WEIGHTS.get((ttype, tstatus), 1.0) * (0.72 if t_expired else 1.0)
-                cand_key = (hit_rank, -t_weight, target_id)
-                via_label = f"{hit['id']}({edge['rel']})"
-                entry = seen_related.get(target_id)
-                if entry is None:
-                    rel_obj: dict[str, Any] = {
-                        "id": target_id,
-                        "type": ttype,
-                        "status": tstatus,
-                        "track": target_item.get("track", ""),
-                        "date": target_item.get("date", ""),
-                        "title": target_item.get("title", ""),
-                        "expired": t_expired,
-                        "quarantined_hypothesis": ttype == "HYP",
-                        "via": [via_label],
-                        "source_file": target_item.get("source_file", ""),
-                    }
-                    if "line_start" in target_item:
-                        rel_obj["line_start"] = target_item["line_start"]
-                        rel_obj["line_end"] = target_item["line_end"]
-                    if include_content:
-                        rel_obj["content"] = _load_item_content(workspace, target_item, caches)
-                    seen_related[target_id] = rel_obj
-                    rank_keys[target_id] = cand_key
-                else:
-                    if via_label not in entry["via"]:
-                        entry["via"].append(via_label)
-                    if cand_key < rank_keys[target_id]:
-                        rank_keys[target_id] = cand_key
+                _add_neighbor(edge["target"], 1, hit_rank, f"{hit['id']}({edge['rel']})")
+
+        if hops >= 2 and seen_related:
+            hop1_ids = sorted(seen_related, key=lambda k: rank_keys[k])[: max(4, top_k)]
+            for h1_idx, h1_id in enumerate(hop1_ids):
+                for edge in adjacency.get(h1_id, []):
+                    _add_neighbor(edge["target"], 2, h1_idx, f"{h1_id}({edge['rel']})")
+
         ordered_rel_ids = sorted(seen_related, key=lambda k: rank_keys[k])
         linked_context = [seen_related[k] for k in ordered_rel_ids[: max(4, top_k)]]
 
