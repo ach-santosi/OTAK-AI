@@ -900,6 +900,105 @@ class TestLargeScaleRetrievalAndSpecialists(unittest.TestCase):
                 merge_delta._apply_commit_journal(ws, bad_journal)
             bad_journal.unlink()
 
+    def test_s05_wal_traversal_moves_unlinks_allowlist_and_r03_deep_ast_chain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_workspace(tmp)
+            orig_dashboard = (ws / "DASHBOARD.md").read_text(encoding="utf-8")
+            journal = ws / ".ai" / "inbox" / ".merge-txn.json"
+
+            # S-05a: Prefix traversal bypasses (tracks/../.github/workflows/evil.yml, backslash, dot segments)
+            disallowed_writes = [
+                "tracks/../.github/workflows/evil.yml",
+                ".ai/memory/../../.github/workflows/evil.yml",
+                "tracks\\..\\.github\\workflows\\evil.yml",
+                "./DASHBOARD.md",
+                ".ai/config.json",
+            ]
+            for bad_target in disallowed_writes:
+                _write_json(
+                    journal,
+                    {
+                        "schema_version": "1.0",
+                        "status": "COMMITTING",
+                        "delta_ids": ["x"],
+                        "writes": {bad_target: "pwned"},
+                        "moves": [],
+                        "unlinks": [],
+                    },
+                )
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for write target {bad_target}"):
+                    merge_delta._apply_commit_journal(ws, journal)
+                self.assertFalse((ws / ".github" / "workflows" / "evil.yml").exists())
+
+            # S-05b: moves src outside .ai/inbox/*.json or dest outside .ai/inbox/processed/*.json must fail
+            bad_moves = [
+                {"src": "DASHBOARD.md", "dest": ".ai/inbox/processed/d1.json"},
+                {"src": ".ai/inbox/../config.json", "dest": ".ai/inbox/processed/d1.json"},
+                {"src": ".ai/inbox/.merge-txn.json", "dest": ".ai/inbox/processed/d1.json"},
+                {"src": ".ai/inbox/ok.json", "dest": ".ai/inbox/processed/../evil.json"},
+                {"src": ".ai/inbox/ok.json", "dest": ".ai/memory/facts.json"},
+            ]
+            for bm in bad_moves:
+                _write_json(
+                    journal,
+                    {
+                        "schema_version": "1.0",
+                        "status": "COMMITTING",
+                        "delta_ids": ["x"],
+                        "writes": {"DASHBOARD.md": "# Should NOT be written due to up-front fail-fast\n"},
+                        "moves": [bm],
+                        "unlinks": [],
+                    },
+                )
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for move {bm}"):
+                    merge_delta._apply_commit_journal(ws, journal)
+                # Verify fail-fast: DASHBOARD.md remained untouched
+                self.assertEqual((ws / "DASHBOARD.md").read_text(encoding="utf-8"), orig_dashboard)
+
+            # S-05c: unlinks outside .ai/inbox/*.json (including hidden files / traversal) must fail up-front
+            bad_unlinks = [
+                "DASHBOARD.md",
+                ".ai/inbox/../memory/constraints.json",
+                ".ai/inbox/.gitkeep",
+                ".ai/inbox/.merge-txn.json",
+                ".ai/inbox/processed/old.json",
+            ]
+            for bu in bad_unlinks:
+                _write_json(
+                    journal,
+                    {
+                        "schema_version": "1.0",
+                        "status": "COMMITTING",
+                        "delta_ids": ["x"],
+                        "writes": {"DASHBOARD.md": "# Should NOT be written\n"},
+                        "moves": [],
+                        "unlinks": [bu],
+                    },
+                )
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for unlink {bu}"):
+                    merge_delta._apply_commit_journal(ws, journal)
+                self.assertEqual((ws / "DASHBOARD.md").read_text(encoding="utf-8"), orig_dashboard)
+            journal.unlink(missing_ok=True)
+
+            # R-03: Deep 7-hop chained AST alias (exceeding old 4-iteration cap) + circular alias terminates safely
+            deep_py = Path(tmp) / "deep_chain.py"
+            deep_py.write_text(
+                "x = y\n"
+                "y = x\n"
+                "a7 = a6\n"
+                "a6 = a5\n"
+                "a5 = a4\n"
+                "a4 = a3\n"
+                "a3 = a2\n"
+                "a2 = a1\n"
+                "a1 = eval\n"
+                "a7('1+1')\n",
+                encoding="utf-8",
+            )
+            rep = security_hygiene_audit.audit_target(deep_py)
+            self.assertEqual(rep["verdict"], "PERLU REVISI")
+            self.assertIn("PY_DYNAMIC_EXEC", {f["rule"] for f in rep["findings"]})
+
 
 if __name__ == "__main__":
     unittest.main()

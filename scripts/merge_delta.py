@@ -45,25 +45,84 @@ def _serialize_json(data: Any) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
-ALLOWED_WAL_EXACT_PATHS = frozenset({"DASHBOARD.md", "LESSONS.md"})
-ALLOWED_WAL_PREFIXES = (".ai/memory/", ".ai/sessions/", "tracks/")
+ALLOWED_WAL_WRITE_EXACT = ("DASHBOARD.md", "LESSONS.md")
+ALLOWED_WAL_WRITE_DIRS = (".ai/memory", ".ai/sessions", "tracks")
 
 
-def _is_allowed_wal_write_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/")
-    if norm in ALLOWED_WAL_EXACT_PATHS:
-        return True
-    return any(norm.startswith(prefix) for prefix in ALLOWED_WAL_PREFIXES)
+def _resolve_workspace_path(workspace_root: Path, rel_path: str) -> tuple[Path, Path]:
+    """Validate and resolve a strict relative path inside workspace_root.
 
-
-def _resolve_workspace_path(workspace_root: Path, rel_path: str) -> Path:
-    if not isinstance(rel_path, str) or not rel_path or Path(rel_path).is_absolute():
+    Rejects absolute paths, drive-qualified paths, backslashes/empty segments,
+    and any '.' or '..' traversal components before resolving.
+    Returns (unresolved_candidate, resolved_path).
+    """
+    if not isinstance(rel_path, str) or not rel_path:
         raise ValueError(f"Invalid relative path in merge transaction journal: {rel_path!r}")
-    resolved = (workspace_root / rel_path).resolve()
+    norm = rel_path.replace("\\", "/")
+    if norm.startswith("/") or ":" in norm.split("/")[0]:
+        raise ValueError(f"Absolute or drive-qualified path disallowed in journal: {rel_path!r}")
+    parts = norm.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError(f"Traversal or empty path segment disallowed in journal: {rel_path!r}")
+
+    candidate = workspace_root.joinpath(*parts)
+    if candidate.is_symlink():
+        raise ValueError(f"Symbolic link target disallowed in journal: {rel_path!r}")
+    resolved = candidate.resolve()
     try:
         resolved.relative_to(workspace_root)
     except ValueError as exc:
         raise ValueError(f"Path escapes workspace in merge transaction journal: {rel_path!r}") from exc
+    return candidate, resolved
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_allowed_wal_write(workspace_root: Path, rel_path: str) -> Path:
+    """Resolve and verify a WAL write target against post-resolve file/directory allowlists."""
+    _, resolved = _resolve_workspace_path(workspace_root, rel_path)
+    exact_allowed = {(workspace_root / name).resolve() for name in ALLOWED_WAL_WRITE_EXACT}
+    if resolved in exact_allowed:
+        return resolved
+
+    for dir_rel in ALLOWED_WAL_WRITE_DIRS:
+        dir_path = workspace_root / dir_rel
+        if dir_path.is_symlink():
+            raise ValueError(f"Disallowed symlinked target directory '{dir_rel}' in workspace.")
+        allowed_dir = dir_path.resolve()
+        if not _is_within(allowed_dir, workspace_root):
+            raise ValueError(f"Allowed directory '{dir_rel}' resolves outside workspace.")
+        if resolved != allowed_dir and _is_within(resolved, allowed_dir):
+            return resolved
+
+    raise ValueError(f"Disallowed write target in merge transaction journal: {rel_path!r}")
+
+
+def _resolve_allowed_wal_inbox_delta(
+    workspace_root: Path,
+    rel_path: str,
+    *,
+    in_processed: bool = False,
+) -> Path:
+    """Resolve and verify a WAL move/unlink delta path strictly inside .ai/inbox/ or .ai/inbox/processed/."""
+    _, resolved = _resolve_workspace_path(workspace_root, rel_path)
+    base_rel = ".ai/inbox/processed" if in_processed else ".ai/inbox"
+    base_dir_candidate = workspace_root / base_rel
+    if base_dir_candidate.is_symlink():
+        raise ValueError(f"Disallowed symlinked inbox directory '{base_rel}'.")
+    base_dir = base_dir_candidate.resolve()
+    if not _is_within(base_dir, workspace_root):
+        raise ValueError(f"Inbox directory '{base_rel}' resolves outside workspace.")
+    if resolved.parent != base_dir or not resolved.name.endswith(".json") or resolved.name.startswith("."):
+        raise ValueError(
+            f"Disallowed {'processed' if in_processed else 'inbox'} target in merge transaction journal: {rel_path!r}"
+        )
     return resolved
 
 
@@ -82,28 +141,38 @@ def _apply_commit_journal(workspace: Path, journal_path: Path) -> list[str]:
     if not isinstance(writes, dict) or not isinstance(moves, list) or not isinstance(unlinks, list):
         raise ValueError(f"Malformed merge transaction journal structure at {journal_path}")
 
-    # 1. Apply exact pre-validated full-file snapshots atomically per file (safe to replay N times)
+    # 0. Pre-validate ALL write, move, and unlink paths against post-resolve allowlists before touching disk
+    resolved_writes: list[tuple[Path, str]] = []
     for rel_path, content in writes.items():
         if not isinstance(content, str):
             raise ValueError(f"Non-string file content in journal for {rel_path!r}")
-        if not _is_allowed_wal_write_path(rel_path):
-            raise ValueError(f"Disallowed write target in merge transaction journal: {rel_path!r}")
-        target_path = _resolve_workspace_path(workspace_root, rel_path)
-        atomic_write_text(target_path, content)
+        resolved_writes.append((_resolve_allowed_wal_write(workspace_root, rel_path), content))
 
-    # 2. Move inbox deltas to processed/ (skip if already moved before crash)
+    resolved_moves: list[tuple[Path, Path]] = []
     for move in moves:
         if not isinstance(move, dict):
             raise ValueError("Malformed move entry in merge transaction journal.")
-        src_path = _resolve_workspace_path(workspace_root, move.get("src", ""))
-        dest_path = _resolve_workspace_path(workspace_root, move.get("dest", ""))
+        src_path = _resolve_allowed_wal_inbox_delta(workspace_root, move.get("src", ""), in_processed=False)
+        dest_path = _resolve_allowed_wal_inbox_delta(workspace_root, move.get("dest", ""), in_processed=True)
+        resolved_moves.append((src_path, dest_path))
+
+    resolved_unlinks: list[Path] = [
+        _resolve_allowed_wal_inbox_delta(workspace_root, rel_dup, in_processed=False)
+        for rel_dup in unlinks
+    ]
+
+    # 1. Apply exact pre-validated full-file snapshots atomically per file (safe to replay N times)
+    for target_path, content in resolved_writes:
+        atomic_write_text(target_path, content)
+
+    # 2. Move inbox deltas to processed/ (skip if already moved before crash)
+    for src_path, dest_path in resolved_moves:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         if src_path.is_file():
             src_path.replace(dest_path)
 
     # 3. Drop identical duplicate inbox files (skip if already unlinked before crash)
-    for rel_dup in unlinks:
-        dup_path = _resolve_workspace_path(workspace_root, rel_dup)
+    for dup_path in resolved_unlinks:
         if dup_path.is_file():
             dup_path.unlink()
 
