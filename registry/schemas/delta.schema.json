@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OTAK-AI Delta Inbox Envelope (Delta-Only Writes)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "delta_id", "source_platform", "track", "session_id", "created_at", "operations"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "delta_id": { "type": "string", "pattern": "^[0-9]{8}-[0-9]{6}-[a-z0-9-]+-[a-z0-9]{4,}$" },
+    "source_platform": { "type": "string", "enum": ["chatgpt", "claude", "antigravity", "github-mobile", "other"] },
+    "track": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "session_id": { "type": "string", "pattern": "^S[0-9]{2,}$" },
+    "created_at": { "type": "string", "minLength": 10 },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "action", "payload"],
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": ["constraints", "decisions", "facts", "track_state", "archive", "lessons"]
+          },
+          "action": {
+            "type": "string",
+            "enum": ["add", "revoke", "supersede", "update_track", "record_attempt", "reset_attempts", "append"]
+          },
+          "payload": { "type": "object" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,192 @@
+{
+  "schema_version": "1.0",
+  "max_primary_skills": 1,
+  "max_secondary_skills": 2,
+  "priority_order": [
+    "core_guardrails",
+    "pinned_constraints",
+    "primary_skill",
+    "secondary_skills",
+    "user_preferences"
+  ],
+  "skills": [
+    {
+      "id": "research-analyst",
+      "name": "Research & Evidence Analyst",
+      "file": "skills/research-analyst.md",
+      "summary": "Riset mendalam, perbandingan objektif lintas opsi, sintesis sumber terbaru, dan verifikasi klaim berbasis data.",
+      "triggers": [
+        "riset",
+        "bandingkan",
+        "benchmark",
+        "cari bukti",
+        "evaluasi fakta",
+        "literatur",
+        "sumber"
+      ],
+      "default_tier": 2,
+      "composable_with": [
+        "strategy-business",
+        "product-architect",
+        "systems-engineer",
+        "critical-auditor",
+        "writing-comms"
+      ],
+      "conflicts_with": [],
+      "requires_external_verification": true
+    },
+    {
+      "id": "strategy-business",
+      "name": "Strategy & Business Architect",
+      "file": "skills/strategy-business.md",
+      "summary": "Analisis model bisnis, pricing, unit economics, prioritas investasi, trade-off strategis, dan manajemen risiko.",
+      "triggers": [
+        "bisnis",
+        "strategi",
+        "pricing",
+        "ROI",
+        "pasar",
+        "kompetitor",
+        "keputusan bisnis",
+        "monetisasi"
+      ],
+      "default_tier": 2,
+      "composable_with": [
+        "research-analyst",
+        "product-architect",
+        "systems-engineer",
+        "executive-ops",
+        "critical-auditor"
+      ],
+      "conflicts_with": [],
+      "requires_external_verification": true
+    },
+    {
+      "id": "product-architect",
+      "name": "Product & UX Architect",
+      "file": "skills/product-architect.md",
+      "summary": "Perancangan PRD, spesifikasi fitur terukur, user journey, ruang lingkup MVP, dan ergonomi mobile-first.",
+      "triggers": [
+        "PRD",
+        "fitur",
+        "produk",
+        "MVP",
+        "user flow",
+        "UX",
+        "spesifikasi",
+        "scope"
+      ],
+      "default_tier": 2,
+      "composable_with": [
+        "research-analyst",
+        "strategy-business",
+        "systems-engineer",
+        "critical-auditor"
+      ],
+      "conflicts_with": [],
+      "requires_external_verification": false
+    },
+    {
+      "id": "systems-engineer",
+      "name": "Systems & Automation Engineer",
+      "file": "skills/systems-engineer.md",
+      "summary": "Arsitektur sistem, coding, debugging, skema data, GitHub Actions, MCP/konektor, dan pengujian deterministik.",
+      "triggers": [
+        "arsitektur",
+        "coding",
+        "kode",
+        "script",
+        "python",
+        "json",
+        "github actions",
+        "MCP",
+        "debug",
+        "workflow"
+      ],
+      "default_tier": 2,
+      "composable_with": [
+        "research-analyst",
+        "strategy-business",
+        "product-architect",
+        "critical-auditor"
+      ],
+      "conflicts_with": [],
+      "requires_external_verification": true
+    },
+    {
+      "id": "critical-auditor",
+      "name": "Independent Critical Auditor",
+      "file": "skills/critical-auditor.md",
+      "summary": "Audit independen Tier 3 (fresh-context / cross-model), red-teaming asumsi, deteksi celah keamanan, dan putusan LOLOS/PERLU REVISI.",
+      "triggers": [
+        "audit",
+        "red team",
+        "review kritis",
+        "cek celah",
+        "verifikasi PR",
+        "tier 3"
+      ],
+      "default_tier": 3,
+      "composable_with": [
+        "research-analyst",
+        "strategy-business",
+        "product-architect",
+        "systems-engineer"
+      ],
+      "conflicts_with": [
+        "writing-comms",
+        "executive-ops"
+      ],
+      "requires_external_verification": true
+    },
+    {
+      "id": "executive-ops",
+      "name": "Executive Ops & Daily Chief of Staff",
+      "file": "skills/executive-ops.md",
+      "summary": "Produktivitas harian mobile-first, pengolahan dikte suara, triase prioritas, ringkasan rapat, dan handoff antar sesi.",
+      "triggers": [
+        "harian",
+        "prioritas",
+        "jadwal",
+        "rapat",
+        "ringkas",
+        "dikte",
+        "todo",
+        "handover"
+      ],
+      "default_tier": 1,
+      "composable_with": [
+        "strategy-business",
+        "writing-comms"
+      ],
+      "conflicts_with": [
+        "critical-auditor"
+      ],
+      "requires_external_verification": false
+    },
+    {
+      "id": "writing-comms",
+      "name": "Strategic Writing & Communications",
+      "file": "skills/writing-comms.md",
+      "summary": "Penulisan terstruktur, dek presentasi, dokumentasi publik, dan komunikasi persuasif yang tetap patuh pada fakta terverifikasi.",
+      "triggers": [
+        "tulis",
+        "artikel",
+        "presentasi",
+        "email",
+        "copywriting",
+        "dokumentasi",
+        "pitch"
+      ],
+      "default_tier": 1,
+      "composable_with": [
+        "research-analyst",
+        "executive-ops"
+      ],
+      "conflicts_with": [
+        "critical-auditor"
+      ],
+      "requires_external_verification": false
+    }
+  ]
+}
