@@ -22,16 +22,19 @@ MANAGED_TEMPLATE_FILES = (
     WORKFLOW_REL_PATH,
 )
 
-# Existing user files that --mode init must never silently overwrite (R-1)
-PROTECTED_INIT_FILES = (
-    "PROFILE.md",
-    "LESSONS.md",
-    "AGENTS.md",
-    ".ai/config.json",
-    ".ai/memory/constraints.json",
-    ".ai/memory/decisions.json",
-    ".ai/memory/facts.json",
-    ".ai/sessions/archive.md",
+# Fresh-repo top-level entries allowed when running --mode init (SEDANG-01).
+# Any other existing file or directory (including .ai/, tracks/, PROFILE.md,
+# .ai/memory/index.json, tracks/*/state.json, etc.) blocks init to prevent data loss.
+ALLOWED_INIT_TOP_LEVEL = frozenset(
+    {
+        ".git",
+        ".gitignore",
+        ".gitattributes",
+        "README.md",
+        "LICENSE",
+        "LICENSE.md",
+        "LICENSE.txt",
+    }
 )
 
 
@@ -79,12 +82,16 @@ def sync_workspace(
     messages: list[str] = []
 
     if mode == "init":
-        existing_protected = [rel for rel in PROTECTED_INIT_FILES if (target_dir / rel).is_file()]
-        if existing_protected:
-            return False, [
-                f"Target '{target_dir}' already contains protected workspace file(s): {existing_protected}. "
-                "Use --mode upgrade to safely update managed template files without overwriting user data."
-            ]
+        if target_dir.is_dir():
+            disallowed = sorted(
+                entry.name for entry in target_dir.iterdir() if entry.name not in ALLOWED_INIT_TOP_LEVEL
+            )
+            if disallowed:
+                return False, [
+                    f"Target '{target_dir}' is not empty and contains existing workspace entry/entries: {disallowed}. "
+                    "Refusing --mode init to prevent overwriting existing user data. "
+                    "Use --mode upgrade for existing workspaces."
+                ]
         if dry_run:
             note = " (skipping .github/workflows/brain-sync.yml)" if skip_workflows else ""
             return True, [f"DRY-RUN INIT: would copy {template_dir} -> {target_dir}{note} and customize config."]

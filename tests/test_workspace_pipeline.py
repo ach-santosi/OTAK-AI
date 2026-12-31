@@ -809,6 +809,190 @@ class TestWorkspacePipeline(unittest.TestCase):
             processed = sorted(p.name for p in (ws / ".ai" / "inbox" / "processed").glob("*.json"))
             self.assertEqual(processed, ["20261231-133000-claude-col1.json", "20261231-133100-claude-col2.json"])
 
+    def test_init_blocks_partial_workspace_index_and_tracks_but_allows_fresh_git_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # SEDANG-01a: partial workspace with only .ai/memory/index.json (no config.json) is refused
+            partial_idx = Path(tmp) / "partial-index"
+            (partial_idx / ".ai" / "memory").mkdir(parents=True)
+            (partial_idx / ".ai" / "memory" / "index.json").write_text('{"custom": true}\n', encoding="utf-8")
+            ok_idx, errs_idx = sync_template.sync_workspace(template_dir=TEMPLATE_DIR, target_dir=partial_idx, mode="init")
+            self.assertFalse(ok_idx)
+            self.assertTrue(any(".ai" in e for e in errs_idx), errs_idx)
+            self.assertIn('"custom": true', (partial_idx / ".ai" / "memory" / "index.json").read_text(encoding="utf-8"))
+
+            # SEDANG-01b: partial workspace with only tracks/custom/state.json is refused
+            partial_trk = Path(tmp) / "partial-tracks"
+            (partial_trk / "tracks" / "custom").mkdir(parents=True)
+            (partial_trk / "tracks" / "custom" / "state.json").write_text('{"slug": "custom"}\n', encoding="utf-8")
+            ok_trk, errs_trk = sync_template.sync_workspace(template_dir=TEMPLATE_DIR, target_dir=partial_trk, mode="init")
+            self.assertFalse(ok_trk)
+            self.assertTrue(any("tracks" in e for e in errs_trk), errs_trk)
+
+            # SEDANG-01c: fresh repo with .git/, .gitignore, README.md, LICENSE succeeds
+            fresh = Path(tmp) / "fresh-repo"
+            (fresh / ".git").mkdir(parents=True)
+            (fresh / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+            (fresh / "README.md").write_text("# My Repo\n", encoding="utf-8")
+            (fresh / "LICENSE").write_text("MIT\n", encoding="utf-8")
+            ok_fresh, msgs_fresh = sync_template.sync_workspace(
+                template_dir=TEMPLATE_DIR, target_dir=fresh, mode="init", owner_handle="fresh-owner"
+            )
+            self.assertTrue(ok_fresh, msgs_fresh)
+            self.assertEqual(validate_workspace.validate_workspace(fresh, check_dashboard=True), [])
+
+    def test_atomic_write_cleanup_and_inbox_moved_last_on_write_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # SEDANG-02a: atomic_write_text cleans up temp file and preserves original on os.replace failure
+            target = Path(tmp) / "sample.txt"
+            target.write_text("original\n", encoding="utf-8")
+            with mock.patch("build_dashboard.os.replace", side_effect=OSError("simulated disk error")):
+                with self.assertRaises(OSError):
+                    build_dashboard.atomic_write_text(target, "new-content\n")
+            self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+            # SEDANG-02b: if DASHBOARD.md write fails mid-merge, inbox delta stays pending (not prematurely archived)
+            ws = self._make_temp_workspace(tmp)
+            inbox_file = _write_delta(
+                ws,
+                "20261231-134000-claude-atm1",
+                [{"target": "lessons", "action": "append", "payload": {"rule": "Test recovery on interrupted write."}}],
+            )
+            real_atomic = merge_delta.atomic_write_text
+
+            def fail_on_dashboard(path: Path, text: str) -> None:
+                if path.name == "DASHBOARD.md":
+                    raise OSError("simulated crash before dashboard write")
+                real_atomic(path, text)
+
+            with mock.patch("merge_delta.atomic_write_text", side_effect=fail_on_dashboard):
+                with self.assertRaises(OSError):
+                    merge_delta.merge_inbox(ws)
+            self.assertTrue(inbox_file.is_file())
+            self.assertFalse((ws / ".ai" / "inbox" / "processed" / f"{inbox_file.stem}.json").exists())
+
+    def test_validators_and_merge_handle_unhashable_malformed_json_gracefully(self) -> None:
+        # SEDANG-03: list/dict values in enum or dict-key fields must never raise TypeError
+        malformed_delta = {
+            "schema_version": "1.0",
+            "delta_id": "20261231-135000-claude-mal1",
+            "source_platform": ["claude"],
+            "track": "getting-started",
+            "session_id": "S02",
+            "created_at": "2026-12-31",
+            "operations": [
+                {"target": [], "action": "add", "payload": {}},
+                {"target": "constraints", "action": {"bad": 1}, "payload": {}},
+            ],
+        }
+        d_errs = validate_workspace.validate_delta(malformed_delta, source_name="bad-delta.json")
+        self.assertTrue(any("bad-delta.json" in e and "source_platform" in e for e in d_errs), d_errs)
+        self.assertTrue(any("bad-delta.json.operations[0]" in e and "invalid target" in e for e in d_errs), d_errs)
+        self.assertTrue(any("bad-delta.json.operations[1]" in e and "not valid for target" in e for e in d_errs), d_errs)
+
+        # Also verify merge_inbox returns (False, errors) cleanly without crashing on malformed delta
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            (ws / ".ai" / "inbox" / "bad-delta.json").write_text(json.dumps(malformed_delta), encoding="utf-8")
+            ok, errs = merge_delta.merge_inbox(ws)
+            self.assertFalse(ok)
+            self.assertTrue(any("bad-delta.json.operations[0]" in e for e in errs), errs)
+
+        # Verify all other validators handle unhashable enum fields gracefully
+        self.assertTrue(
+            validate_workspace.validate_config(
+                {
+                    "schema_version": "1.0",
+                    "brain_repo": "a/b",
+                    "brain_version": "v1",
+                    "owner_handle": "u",
+                    "language": "id",
+                    "timezone": "UTC",
+                    "default_tier": ["auto"],
+                    "tier3_require_pr": True,
+                }
+            )
+        )
+        self.assertTrue(
+            validate_workspace.validate_constraints(
+                {
+                    "schema_version": "1.0",
+                    "items": [
+                        {
+                            "id": "CON-001",
+                            "scope": "global",
+                            "rule": "Rule text long enough",
+                            "status": ["active"],
+                            "immutable_verbatim": True,
+                            "created_at": "2026-12-31",
+                        }
+                    ],
+                }
+            )
+        )
+        self.assertTrue(
+            validate_workspace.validate_decisions(
+                {
+                    "schema_version": "1.0",
+                    "items": [
+                        {
+                            "id": "DEC-001",
+                            "track": "t",
+                            "status": {"bad": True},
+                            "topic": "Topic",
+                            "reason": "Reason enough",
+                            "evidence": ["ev1"],
+                            "archive_ref": "S01",
+                            "decided_at": "2026-12-31",
+                        }
+                    ],
+                }
+            )
+        )
+        self.assertTrue(
+            validate_workspace.validate_facts(
+                {
+                    "schema_version": "1.0",
+                    "items": [
+                        {
+                            "id": "FCT-001",
+                            "track": "t",
+                            "epistemic_status": ["verified"],
+                            "claim": "Claim long enough",
+                            "source": "Docs",
+                        }
+                    ],
+                }
+            )
+        )
+        self.assertTrue(
+            validate_workspace.validate_track_state(
+                {
+                    "schema_version": "1.0",
+                    "slug": "trk",
+                    "title": "Track",
+                    "stage": ["ACTIVE"],
+                    "goal": "Goal text",
+                    "done_when": "Done text",
+                    "out_of_scope": [],
+                    "updated_at": "2026-12-31",
+                    "tried_hypotheses": [
+                        {
+                            "problem_id": "PROB-01",
+                            "attempt": 1,
+                            "hypothesis_hash": "abcdef",
+                            "summary": "Summary text",
+                            "outcome": {"bad": 1},
+                            "recorded_at": "2026-12-31",
+                        }
+                    ],
+                },
+                expected_slug="trk",
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
