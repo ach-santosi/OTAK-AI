@@ -449,9 +449,365 @@ class TestWorkspacePipeline(unittest.TestCase):
 
             # Managed files refreshed & bumped to v1.1; user PROFILE.md strictly untouched!
             self.assertEqual((target / "PROFILE.md").read_text(encoding="utf-8"), custom_profile)
-            self.assertIn("rw-memory-sync.yml@v1.1", (target / ".github" / "workflows" / "brain-sync.yml").read_text(encoding="utf-8"))
+            wf_text = (target / ".github" / "workflows" / "brain-sync.yml").read_text(encoding="utf-8")
+            self.assertIn("rw-memory-sync.yml@v1.1", wf_text)
+            self.assertIn("brain_repo: ach-santosi/OTAK-AI", wf_text)
             self.assertIn("Urutan Startup Wajib", (target / "AGENTS.md").read_text(encoding="utf-8"))
             self.assertEqual(validate_workspace.validate_workspace(target, check_dashboard=True), [])
+
+    def test_sync_template_skip_workflows_custom_repo_and_protected_init(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # S-1: Custom brain_repo propagates to both uses: and with.brain_repo
+            fork_target = Path(tmp) / "fork-ws"
+            ok_init, msgs = sync_template.sync_workspace(
+                template_dir=TEMPLATE_DIR,
+                target_dir=fork_target,
+                mode="init",
+                owner_handle="fork-owner",
+                brain_repo="myorg/OTAK-AI",
+                brain_version="v1",
+            )
+            self.assertTrue(ok_init, msgs)
+            wf_text = (fork_target / ".github" / "workflows" / "brain-sync.yml").read_text(encoding="utf-8")
+            self.assertIn("uses: myorg/OTAK-AI/.github/workflows/rw-memory-sync.yml@v1", wf_text)
+            self.assertIn("brain_repo: myorg/OTAK-AI", wf_text)
+
+            # K-1: --skip-workflows upgrades AGENTS.md cleanly without touching brain-sync.yml
+            sentinel_wf = "# custom workflow untouched under GITHUB_TOKEN\n"
+            (fork_target / ".github" / "workflows" / "brain-sync.yml").write_text(sentinel_wf, encoding="utf-8")
+            (fork_target / "AGENTS.md").write_text("# stale agents\n", encoding="utf-8")
+            ok_up, up_msgs = sync_template.sync_workspace(
+                template_dir=TEMPLATE_DIR,
+                target_dir=fork_target,
+                mode="upgrade",
+                skip_workflows=True,
+            )
+            self.assertTrue(ok_up, up_msgs)
+            self.assertEqual((fork_target / ".github" / "workflows" / "brain-sync.yml").read_text(encoding="utf-8"), sentinel_wf)
+            self.assertIn("Urutan Startup Wajib", (fork_target / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertTrue(any("--skip-workflows" in m for m in up_msgs), up_msgs)
+
+            # R-1: init refuses to overwrite pre-existing PROFILE.md even without .ai/config.json
+            preexisting = Path(tmp) / "preexisting-repo"
+            preexisting.mkdir()
+            (preexisting / "PROFILE.md").write_text("# My existing profile\n", encoding="utf-8")
+            ok_pre, pre_errs = sync_template.sync_workspace(
+                template_dir=TEMPLATE_DIR,
+                target_dir=preexisting,
+                mode="init",
+            )
+            self.assertFalse(ok_pre)
+            self.assertTrue(any("PROFILE.md" in e for e in pre_errs), pre_errs)
+
+    def test_dashboard_83_constraints_exact_and_merge_atomic_rollback_on_overflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            # K-4a: 83 active verbatim constraints + tracks + rejected must fit EXACTLY <= 100 lines
+            cons = {
+                "schema_version": "1.0",
+                "items": [
+                    {
+                        "id": f"CON-{i:03d}",
+                        "scope": "global",
+                        "rule": f"Aturan keras nomor {i}.",
+                        "status": "active",
+                        "immutable_verbatim": True,
+                        "created_at": "2026-01-01",
+                    }
+                    for i in range(1, 84)
+                ],
+            }
+            (ws / ".ai" / "memory" / "constraints.json").write_text(json.dumps(cons, indent=2), encoding="utf-8")
+            ok_83, msgs_83 = build_dashboard.sync_dashboard(ws, check_only=False)
+            self.assertTrue(ok_83, msgs_83)
+            self.assertLessEqual(len((ws / "DASHBOARD.md").read_text(encoding="utf-8").splitlines()), 100)
+
+            # K-4b: Adding CON-084 (exceeding 100-line budget) MUST fail atomically with 0 disk mutations!
+            inbox_file = _write_delta(
+                ws,
+                "20261231-125000-claude-ov84",
+                [
+                    {
+                        "target": "constraints",
+                        "action": "add",
+                        "payload": {"id": "CON-084", "scope": "global", "rule": "Aturan ke-84 yang melampaui 100 baris."},
+                    }
+                ],
+            )
+            ok_84, errs_84 = merge_delta.merge_inbox(ws)
+            self.assertFalse(ok_84)
+            self.assertTrue(any("limit: 100" in e for e in errs_84), errs_84)
+            # Inbox file untouched, processed empty, constraints.json still has 83 items
+            self.assertTrue(inbox_file.is_file())
+            self.assertFalse((ws / ".ai" / "inbox" / "processed" / inbox_file.name).exists())
+            reloaded = json.loads((ws / ".ai" / "memory" / "constraints.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(reloaded["items"]), 83)
+
+    def test_decisions_supersede_blocks_self_cycle_and_unproven_rejected_reopen(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            # Seed DEC-001 (REJECTED) and DEC-002 (CONFIRMED)
+            _write_delta(
+                ws,
+                "20261231-130000-claude-ds01",
+                [
+                    {
+                        "target": "decisions",
+                        "action": "add",
+                        "payload": {
+                            "id": "DEC-001",
+                            "status": "REJECTED",
+                            "topic": "Cron 15 menit",
+                            "reason": "Auto-disable 60 hari di GitHub Actions",
+                            "evidence": ["GitHub Docs 2026"],
+                            "reopen_condition": "Hanya jika GitHub menghapus batas 60 hari",
+                        },
+                    },
+                    {
+                        "target": "decisions",
+                        "action": "add",
+                        "payload": {
+                            "id": "DEC-002",
+                            "status": "CONFIRMED",
+                            "topic": "Event-driven push workflow",
+                            "reason": "Tidak mati otomatis dan instan",
+                            "evidence": ["GitHub Docs 2026"],
+                        },
+                    },
+                ],
+            )
+            self.assertTrue(merge_delta.merge_inbox(ws)[0])
+
+            # K-6a: Self-supersede blocked
+            f_self = _write_delta(
+                ws,
+                "20261231-130100-claude-ds02",
+                [{"target": "decisions", "action": "supersede", "payload": {"id": "DEC-001", "superseded_by": "DEC-001"}}],
+            )
+            ok_self, errs_self = merge_delta.merge_inbox(ws)
+            self.assertFalse(ok_self)
+            self.assertTrue(any("cannot supersede itself" in e for e in errs_self), errs_self)
+            f_self.unlink()
+
+            # K-6b: Superseding REJECTED without reopen_evidence blocked
+            f_noreopen = _write_delta(
+                ws,
+                "20261231-130200-claude-ds03",
+                [{"target": "decisions", "action": "supersede", "payload": {"id": "DEC-001", "superseded_by": "DEC-002"}}],
+            )
+            ok_no, errs_no = merge_delta.merge_inbox(ws)
+            self.assertFalse(ok_no)
+            self.assertTrue(any("reopen_evidence" in e for e in errs_no), errs_no)
+            f_noreopen.unlink()
+
+            # K-6c: Superseding REJECTED WITH reopen_evidence succeeds & writes archive audit trail
+            _write_delta(
+                ws,
+                "20261231-130300-claude-ds04",
+                [
+                    {
+                        "target": "decisions",
+                        "action": "supersede",
+                        "payload": {
+                            "id": "DEC-001",
+                            "superseded_by": "DEC-002",
+                            "reopen_evidence": "Digantikan penuh oleh arsitektur event-driven DEC-002",
+                        },
+                    }
+                ],
+            )
+            ok_yes, msgs_yes = merge_delta.merge_inbox(ws)
+            self.assertTrue(ok_yes, msgs_yes)
+            self.assertIn("Reopen & Supersede `DEC-001`", (ws / ".ai" / "sessions" / "archive.md").read_text(encoding="utf-8"))
+
+            # K-6d: Circular superseded_by detected by validate_decisions
+            cycle_errs = validate_workspace.validate_decisions(
+                {
+                    "schema_version": "1.0",
+                    "items": [
+                        {
+                            "id": "DEC-001",
+                            "track": "t",
+                            "status": "SUPERSEDED",
+                            "topic": "Aaa",
+                            "reason": "Alasan A",
+                            "evidence": ["ev1"],
+                            "superseded_by": "DEC-002",
+                            "archive_ref": "S01",
+                            "decided_at": "2026-12-31",
+                        },
+                        {
+                            "id": "DEC-002",
+                            "track": "t",
+                            "status": "SUPERSEDED",
+                            "topic": "Bbb",
+                            "reason": "Alasan B",
+                            "evidence": ["ev2"],
+                            "superseded_by": "DEC-001",
+                            "archive_ref": "S01",
+                            "decided_at": "2026-12-31",
+                        },
+                    ],
+                }
+            )
+            self.assertTrue(any("circular superseded_by" in e for e in cycle_errs), cycle_errs)
+
+    def test_facts_refresh_and_double_revoke_and_strict_dates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            # K-5: Add verified fact, check expiry, then refresh TTL cleanly
+            _write_delta(
+                ws,
+                "20261231-131000-claude-fr01",
+                [
+                    {
+                        "target": "facts",
+                        "action": "add",
+                        "payload": {
+                            "id": "FCT-001",
+                            "epistemic_status": "verified",
+                            "claim": "Batas workflow Actions stabil.",
+                            "source": "GitHub Docs 2026",
+                            "verified_at": "2026-01-01",
+                            "ttl_days": 30,
+                        },
+                    }
+                ],
+            )
+            self.assertTrue(merge_delta.merge_inbox(ws, reference_date=date(2026, 3, 1))[0])
+            idx1 = json.loads((ws / ".ai" / "memory" / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(idx1["expired_fact_ids"], ["FCT-001"])
+            # S-4: validate_workspace without explicit --as-of stays deterministic using index.json as_of_date!
+            self.assertEqual(validate_workspace.validate_workspace(ws, check_dashboard=True), [])
+
+            _write_delta(
+                ws,
+                "20261231-131100-claude-fr02",
+                [
+                    {
+                        "target": "facts",
+                        "action": "refresh",
+                        "payload": {"id": "FCT-001", "verified_at": "2026-03-01", "ttl_days": 90},
+                    }
+                ],
+            )
+            ok_ref, msgs_ref = merge_delta.merge_inbox(ws, reference_date=date(2026, 3, 1))
+            self.assertTrue(ok_ref, msgs_ref)
+            idx2 = json.loads((ws / ".ai" / "memory" / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(idx2["expired_fact_ids"], [])
+
+            # R-2: facts.revoke works once and blocks double-revoke
+            _write_delta(
+                ws,
+                "20261231-131200-claude-fr03",
+                [{"target": "facts", "action": "revoke", "payload": {"id": "FCT-001", "refuted_reason": "API berubah"}}],
+            )
+            self.assertTrue(merge_delta.merge_inbox(ws)[0])
+            f_dup_rev = _write_delta(
+                ws,
+                "20261231-131300-claude-fr04",
+                [{"target": "facts", "action": "revoke", "payload": {"id": "FCT-001", "refuted_reason": "Revoke ganda"}}],
+            )
+            ok_dr, errs_dr = merge_delta.merge_inbox(ws)
+            self.assertFalse(ok_dr)
+            self.assertTrue(any("already refuted" in e for e in errs_dr), errs_dr)
+            f_dup_rev.unlink()
+
+            # S-4: Reject invalid calendar dates like "not-a-date!" or "2026-99-99"
+            bad_date_errs = validate_workspace.validate_constraints(
+                {
+                    "schema_version": "1.0",
+                    "items": [
+                        {
+                            "id": "CON-001",
+                            "scope": "global",
+                            "rule": "Aturan dengan tanggal palsu",
+                            "status": "active",
+                            "immutable_verbatim": True,
+                            "created_at": "not-a-date!",
+                        }
+                    ],
+                }
+            )
+            self.assertTrue(any("valid ISO date" in e for e in bad_date_errs), bad_date_errs)
+
+    def test_multi_problem_reset_attempts_and_succeeded_clears_escalated_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            # S-3: Escalate BOTH PROB-01 and PROB-02 in the same track
+            ops = [
+                {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-01", "hypothesis_hash": "hash_p1_a1", "summary": "P1 percobaan satu", "outcome": "failed"}},
+                {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-01", "hypothesis_hash": "hash_p1_a2", "summary": "P1 percobaan dua", "outcome": "failed"}},
+                {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-02", "hypothesis_hash": "hash_p2_a1", "summary": "P2 percobaan satu", "outcome": "failed"}},
+                {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-02", "hypothesis_hash": "hash_p2_a2", "summary": "P2 percobaan dua", "outcome": "failed"}},
+            ]
+            _write_delta(ws, "20261231-132000-claude-mp01", ops)
+            self.assertTrue(merge_delta.merge_inbox(ws)[0])
+
+            # Resetting only PROB-01 must keep stage == ESCALATION_REQUIRED (because PROB-02 is still 2/2)
+            _write_delta(
+                ws,
+                "20261231-132100-claude-mp02",
+                [{"target": "track_state", "action": "reset_attempts", "payload": {"problem_id": "PROB-01", "reason": "Arah baru P1"}}],
+            )
+            ok_r1, msgs_r1 = merge_delta.merge_inbox(ws)
+            self.assertTrue(ok_r1, msgs_r1)
+            st1 = json.loads((ws / "tracks" / "getting-started" / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st1["stage"], "ESCALATION_REQUIRED")
+
+            # Resetting PROB-02 now returns stage to ACTIVE
+            _write_delta(
+                ws,
+                "20261231-132200-claude-mp03",
+                [{"target": "track_state", "action": "reset_attempts", "payload": {"problem_id": "PROB-02", "reason": "Arah baru P2"}}],
+            )
+            ok_r2, msgs_r2 = merge_delta.merge_inbox(ws)
+            self.assertTrue(ok_r2, msgs_r2)
+            st2 = json.loads((ws / "tracks" / "getting-started" / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st2["stage"], "ACTIVE")
+
+            # S-2: failed -> succeeded -> failed -> succeeded MUST NOT appear in index.json escalated_problems
+            _write_delta(
+                ws,
+                "20261231-132300-claude-mp04",
+                [
+                    {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-03", "hypothesis_hash": "hash_p3_a1", "summary": "Gagal pertama", "outcome": "failed"}},
+                    {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-03", "hypothesis_hash": "hash_p3_a2", "summary": "Berhasil kedua", "outcome": "succeeded"}},
+                    {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-03", "hypothesis_hash": "hash_p3_a3", "summary": "Gagal ketiga", "outcome": "failed"}},
+                    {"target": "track_state", "action": "record_attempt", "payload": {"problem_id": "PROB-03", "hypothesis_hash": "hash_p3_a4", "summary": "Berhasil keempat", "outcome": "succeeded"}},
+                ],
+            )
+            ok_s2, msgs_s2 = merge_delta.merge_inbox(ws)
+            self.assertTrue(ok_s2, msgs_s2)
+            idx = json.loads((ws / ".ai" / "memory" / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(idx["tracks"][0]["escalated_problems"], [])
+
+    def test_processed_deltas_archived_by_delta_id_no_filename_collision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._make_temp_workspace(tmp)
+            # R-1: Two deltas submitted sequentially under the same filename 'delta.json' with distinct delta_ids
+            for did, rule in (
+                ("20261231-133000-claude-col1", "Aturan pertama tanpa tabrakan nama file."),
+                ("20261231-133100-claude-col2", "Aturan kedua tanpa tabrakan nama file."),
+            ):
+                p = ws / ".ai" / "inbox" / "delta.json"
+                p.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "delta_id": did,
+                            "source_platform": "claude",
+                            "track": "getting-started",
+                            "session_id": "S02",
+                            "created_at": "2026-12-31",
+                            "operations": [{"target": "lessons", "action": "append", "payload": {"rule": rule}}],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertTrue(merge_delta.merge_inbox(ws)[0])
+            processed = sorted(p.name for p in (ws / ".ai" / "inbox" / "processed").glob("*.json"))
+            self.assertEqual(processed, ["20261231-133000-claude-col1.json", "20261231-133100-claude-col2.json"])
 
 
 if __name__ == "__main__":

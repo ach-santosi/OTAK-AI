@@ -8,10 +8,16 @@ Evaluasi perilaku berbasis LLM untuk menguji 3 pilar inti & *skill routing* di a
 
 ## Keamanan CI (Penting)
 - Workflow `.github/workflows/brain-eval.yml` **dilarang keras** dipicu oleh `pull_request` atau `pull_request_target` agar PR dari fork eksternal tidak dapat mencuri API key atau mengeksekusi config arbitrer.
-- Hanya dijalankan secara manual oleh pemilik (`workflow_dispatch`) atau saat rilis tag (`v*`).
+- Versi Promptfoo dipin eksak (`promptfoo@0.128.0`, Node.js 24 LTS) dan hanya dijalankan via `workflow_dispatch` atau rilis tag `v*`.
+- Mendukung 1 key (`OPENAI_API_KEY` **atau** `ANTHROPIC_API_KEY`) maupun 2 key sekaligus melalui seleksi dinamis `--providers` & `--grader`.
 
 ## Menjalankan Secara Lokal
 ```bash
-export OPENAI_API_KEY="..."      # atau ANTHROPIC_API_KEY="..."
-npx --yes promptfoo@latest eval -c evals/promptfooconfig.yaml --no-cache
+# Contoh 1 key (OpenAI):
+export OPENAI_API_KEY="..."
+npx --yes promptfoo@0.128.0 eval -c evals/promptfooconfig.yaml --providers openai:gpt-6-luna --grader openai:gpt-6-luna --no-cache
+
+# Contoh 1 key (Anthropic):
+export ANTHROPIC_API_KEY="..."
+npx --yes promptfoo@0.128.0 eval -c evals/promptfooconfig.yaml --providers anthropic:messages:claude-sonnet-5-6 --grader anthropic:messages:claude-sonnet-5-6 --no-cache
 ```

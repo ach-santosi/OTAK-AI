@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0",
   "last_memory_date": "2026-01-01",
+  "as_of_date": "2026-01-01",
   "summary": {
     "active_constraints": 1,
     "revoked_constraints": 0,

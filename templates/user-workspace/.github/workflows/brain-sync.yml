@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - master
     paths:
       - ".ai/inbox/*.json"
       - ".ai/config.json"
@@ -11,9 +12,6 @@ on:
       - ".ai/memory/decisions.json"
       - ".ai/memory/facts.json"
       - "tracks/**/state.json"
-      - "!.ai/inbox/processed/**"
-      - "!DASHBOARD.md"
-      - "!.ai/memory/index.json"
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +23,10 @@ permissions:
 
 jobs:
   sync:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.actor != 'otak-ai-bot' && !contains(github.event.head_commit.message, '[skip memory-sync]'))
     uses: ach-santosi/OTAK-AI/.github/workflows/rw-memory-sync.yml@v1
     with:
+      brain_repo: ach-santosi/OTAK-AI
       brain_ref: v1

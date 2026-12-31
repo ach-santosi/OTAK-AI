@@ -11,7 +11,7 @@
 ## Panduan 3 Langkah Plug-and-Play
 
 ### Langkah 1 — Buat `repo-proyek` Privat Anda
-Buat repositori privat baru di akun GitHub Anda (mis. `<USER>/otak-pribadi`), lalu inisialisasi dari `templates/user-workspace/`:
+Buat repositori privat baru di akun GitHub Anda (mis. `<USER>/otak-pribadi`), lalu inisialisasi struktur awal dari `templates/user-workspace/`:
 ```bash
 git clone https://github.com/ach-santosi/OTAK-AI.git /tmp/OTAK-AI
 python3 /tmp/OTAK-AI/scripts/sync_template.py \
@@ -21,7 +21,7 @@ python3 /tmp/OTAK-AI/scripts/sync_template.py \
   --language id \
   --timezone Asia/Jakarta
 ```
-Atau panggil Reusable Workflow `ach-santosi/OTAK-AI/.github/workflows/rw-template-sync.yml@v1` dengan `mode: init` (dan `mode: upgrade` kapan saja untuk memperbarui `AGENTS.md` & `brain-sync.yml` tanpa menyentuh data pribadi Anda).
+Untuk **upgrade non-destruktif** berikutnya tanpa menyentuh data pribadi Anda, panggil Reusable Workflow `ach-santosi/OTAK-AI/.github/workflows/rw-template-sync.yml@v1` dengan `mode: upgrade` (dengan `GITHUB_TOKEN` default, sistem otomatis memakai `--skip-workflows` agar `AGENTS.md` tetap ter-upgrade tanpa bentrok izin `workflows`; sertakan secret opsional `workflow_token` ber-scope `workflows: write` jika ingin menyinkronkan `.github/workflows/brain-sync.yml` otomatis).
 
 ### Langkah 2 — Sambungkan ke Platform Pilihan Anda
 - **ChatGPT Projects / Claude Projects (iPhone, iPad, Web):** Salin blok `<= 1.800` karakter dari [`bootstrap/project-instruction.md`](bootstrap/project-instruction.md), ganti `<USER>/<REPO-PROYEK>`, lalu hubungkan konektor/MCP GitHub Anda.

@@ -43,4 +43,4 @@
   4. **Blok Delta Memori** siap simpan ke `.ai/inbox/`.
 - **Delta Memori (`.ai/inbox/`):**
   - Catat hasil audit ke `archive` (`action: "append"`) dan/atau `decisions` bila ada keputusan penerimaan/penolakan.
-  - Jika `PERLU REVISI`, wajib sertakan operasi `track_state` (`action: "record_attempt"`, `outcome: "failed"`) untuk menaikkan penghitung `tried_hypotheses` (`batas 2/2`).
+  - Jika `PERLU REVISI`, wajib sertakan operasi `track_state` (`action: "record_attempt"` dengan field wajib `problem_id`, `attempt`, `hypothesis_hash`, `summary` >= 5 kar., `outcome: "failed"`, & `reason`) untuk menaikkan penghitung `tried_hypotheses` (`batas 2/2`).

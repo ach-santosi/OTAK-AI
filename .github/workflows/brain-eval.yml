@@ -16,12 +16,25 @@ on:
           - anti-loop
           - compaction
           - routing
+      openai_model:
+        description: "OpenAI model ID when OPENAI_API_KEY is set (default: gpt-6-luna)"
+        required: false
+        default: "gpt-6-luna"
+        type: string
+      anthropic_model:
+        description: "Anthropic model ID when ANTHROPIC_API_KEY is set (default: claude-sonnet-5-6)"
+        required: false
+        default: "claude-sonnet-5-6"
+        type: string
   push:
     tags:
       - "v*"
 
 permissions:
   contents: read
+
+env:
+  PROMPTFOO_VERSION: "0.128.0"
 
 jobs:
   promptfoo-eval:
@@ -31,32 +44,49 @@ jobs:
       - name: Checkout OTAK-AI
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
-      - name: Check API key availability
+      - name: Run Promptfoo behavioral evaluation (pinned version, 1-key or 2-key dynamic)
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_SUITE: ${{ inputs.suite || 'all' }}
+          OPENAI_MODEL: ${{ inputs.openai_model || 'gpt-6-luna' }}
+          ANTHROPIC_MODEL: ${{ inputs.anthropic_model || 'claude-sonnet-5-6' }}
         run: |
           if [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "ERROR: Set at least one of OPENAI_API_KEY or ANTHROPIC_API_KEY in repository secrets." >&2
             exit 1
           fi
 
-      - name: Run Promptfoo behavioral evaluation
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          EVAL_SUITE: ${{ inputs.suite || 'all' }}
-        run: |
-          if [ "$EVAL_SUITE" = "all" ]; then
-            npx --yes promptfoo@latest eval -c evals/promptfooconfig.yaml --no-cache --output evals-report.json
-          else
-            npx --yes promptfoo@latest eval -c evals/promptfooconfig.yaml --filter-metadata "suite=$EVAL_SUITE" --no-cache --output evals-report.json
+          if [[ ! "$OPENAI_MODEL" =~ ^[A-Za-z0-9_.-]+$ ]] || [[ ! "$ANTHROPIC_MODEL" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+            echo "ERROR: Invalid model identifier format." >&2
+            exit 1
           fi
+
+          PROVIDERS=()
+          GRADER=""
+          if [ -n "$OPENAI_API_KEY" ]; then
+            PROVIDERS+=("openai:${OPENAI_MODEL}")
+            GRADER="openai:${OPENAI_MODEL}"
+          fi
+          if [ -n "$ANTHROPIC_API_KEY" ]; then
+            PROVIDERS+=("anthropic:messages:${ANTHROPIC_MODEL}")
+            if [ -z "$GRADER" ]; then
+              GRADER="anthropic:messages:${ANTHROPIC_MODEL}"
+            fi
+          fi
+
+          CMD=(npx --yes "promptfoo@${PROMPTFOO_VERSION}" eval -c evals/promptfooconfig.yaml --no-cache --output evals-report.json --grader "$GRADER" --providers "${PROVIDERS[@]}")
+          if [ "$EVAL_SUITE" != "all" ]; then
+            CMD+=(--filter-metadata "suite=${EVAL_SUITE}")
+          fi
+
+          echo "Running Promptfoo ${PROMPTFOO_VERSION} | suite=${EVAL_SUITE} | providers=${PROVIDERS[*]} | grader=${GRADER}"
+          "${CMD[@]}"
 
       - name: Upload Promptfoo eval report
         if: always()

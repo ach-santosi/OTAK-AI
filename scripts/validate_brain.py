@@ -220,8 +220,17 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
                 errors.append(
                     "SECURITY: .github/workflows/brain-eval.yml must NEVER trigger on pull_request or pull_request_target."
                 )
-        if wf_name.startswith("rw-") and "workflow_call:" not in non_comment_text:
-            errors.append(f"Reusable workflow .github/workflows/{wf_name} must define 'workflow_call:'.")
+            if "promptfoo@latest" in non_comment_text:
+                errors.append(
+                    "SECURITY: .github/workflows/brain-eval.yml must pin an exact promptfoo semver instead of '@latest'."
+                )
+        if wf_name.startswith("rw-"):
+            if "workflow_call:" not in non_comment_text:
+                errors.append(f"Reusable workflow .github/workflows/{wf_name} must define 'workflow_call:'.")
+            if "runner.temp" not in non_comment_text:
+                errors.append(
+                    f"Reusable workflow .github/workflows/{wf_name} must clone OTAK-AI into runner.temp (outside workspace)."
+                )
 
     # Verify template caller workflow does not combine paths & paths-ignore (invalid GitHub Actions syntax)
     caller_wf = template_dir / ".github" / "workflows" / "brain-sync.yml"
