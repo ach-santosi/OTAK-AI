@@ -757,6 +757,149 @@ class TestLargeScaleRetrievalAndSpecialists(unittest.TestCase):
                 low_churn["scenarios"]["base"]["inputs"]["monthly_churn_pct"],
             )
 
+    def test_chatgpt_audit_k01_s01_s02_s03_s04_r01_r02_and_wal_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            outside = base / "outside_secret.md"
+            outside.write_text("## `[S77]` 2026-12-31 — Leaked Secret (`evil`)\n- **Ringkasan:** TOP_SECRET\n", encoding="utf-8")
+
+            # K-01a: Symlink archive shard inside .ai/sessions pointing outside workspace must raise ValueError
+            ws = self._make_workspace(tmp)
+            bad_shard = ws / ".ai" / "sessions" / "archive-part1.md"
+            bad_shard.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                memory_search.parse_archive_shards(ws)
+            bad_shard.unlink()
+
+            # K-01b: Symlinked .ai/sessions directory pointing outside workspace must fail both index & _load_item_content
+            outside_dir = base / "outside_sessions"
+            outside_dir.mkdir()
+            (outside_dir / "archive.md").write_text("SECRET_FROM_SYMLINK_DIR\n", encoding="utf-8")
+            ws_dir_sym = Path(tmp) / "ws-dir-sym"
+            shutil.copytree(TEMPLATE_DIR, ws_dir_sym)
+            shutil.rmtree(ws_dir_sym / ".ai" / "sessions")
+            (ws_dir_sym / ".ai" / "sessions").symlink_to(outside_dir)
+            with self.assertRaises(ValueError):
+                memory_search.parse_archive_shards(ws_dir_sym)
+            leaked = memory_search._load_item_content(
+                ws_dir_sym,
+                {"type": "SESSION", "id": "SES-S01-01", "source_file": ".ai/sessions/archive.md", "line_start": 1, "line_end": 1},
+                {},
+            )
+            self.assertEqual(leaked, "")
+
+            # R-02: Duplicate archive shard number (archive-part1.md & archive-part01.md) must raise ValueError
+            (ws / ".ai" / "sessions" / "archive-part1.md").write_text("# Part 1\n", encoding="utf-8")
+            (ws / ".ai" / "sessions" / "archive-part01.md").write_text("# Part 01\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                memory_search.parse_archive_shards(ws)
+            (ws / ".ai" / "sessions" / "archive-part1.md").unlink()
+            (ws / ".ai" / "sessions" / "archive-part01.md").unlink()
+
+            # S-02: Graph excludes orphan nodes & reports dangling_refs explicitly
+            artifacts = memory_search.build_search_artifacts(
+                workspace=ws,
+                constraints=[],
+                decisions=[
+                    {
+                        "id": "DEC-001",
+                        "track": "t1",
+                        "status": "CONFIRMED",
+                        "topic": "Keputusan terkait DEC-999 yang belum ada",
+                        "reason": "Menguji deteksi dangling graph ref",
+                        "evidence": ["test"],
+                        "archive_ref": "S01",
+                        "decided_at": "2026-12-31",
+                        "links": ["DEC-999"],
+                    }
+                ],
+                facts=[],
+                reference_date=date(2026, 12, 31),
+            )
+            graph = artifacts["graph.json"]
+            self.assertEqual(graph["node_count"], 0)
+            self.assertGreaterEqual(graph["dangling_count"], 1)
+            self.assertTrue(any(r["target"] == "DEC-999" for r in graph["dangling_refs"]), graph["dangling_refs"])
+
+            # S-03: Chained assignment aliases in Python AST are detected
+            py_chain = base / "chained_alias.py"
+            py_chain.write_text(
+                "import os, subprocess\n"
+                "d1 = eval\n"
+                "d2 = d1\n"
+                "d2('1+1')\n"
+                "runner = subprocess.run\n"
+                "runner('ls', shell=True)\n"
+                "mod = os\n"
+                "mod.system('whoami')\n",
+                encoding="utf-8",
+            )
+            sec_rep = security_hygiene_audit.audit_target(py_chain)
+            sec_rules = {f["rule"] for f in sec_rep["findings"]}
+            self.assertTrue(
+                {"PY_DYNAMIC_EXEC", "PY_SUBPROCESS_SHELL_TRUE", "PY_SHELL_EXEC"}.issubset(sec_rules),
+                sec_rules,
+            )
+
+            # S-04 & R-01: Evidence audit heuristic source classification & inclusive TTL boundary
+            _write_json(
+                ws / ".ai" / "memory" / "facts.json",
+                {
+                    "schema_version": "1.0",
+                    "items": [
+                        {
+                            "id": "FCT-090",
+                            "track": "t1",
+                            "epistemic_status": "verified",
+                            "claim": "Fakta tepat di batas hari TTL inklusif",
+                            "source": "https://docs.example.org/spec",
+                            "verified_at": "2026-12-01",
+                            "ttl_days": 30,
+                            "tags": ["ttl"],
+                        },
+                        {
+                            "id": "FCT-091",
+                            "track": "t1",
+                            "epistemic_status": "verified",
+                            "claim": "Fakta dengan URL rusak tanpa host",
+                            "source": "https://",
+                            "verified_at": "2026-12-01",
+                            "ttl_days": 30,
+                            "tags": ["url"],
+                        },
+                    ],
+                },
+            )
+            # On exact expiry date (2026-12-01 + 30d = 2026-12-31): NOT expired (inclusive)
+            ev_on = evidence_audit.audit_evidence(ws, reference_date=date(2026, 12, 31))
+            self.assertEqual(ev_on["expired_ids"], [])
+            self.assertEqual(ev_on["source_classifications"]["FCT-090"], "URL_FORMAT_ONLY")
+            self.assertEqual(ev_on["source_classifications"]["FCT-091"], "UNCLASSIFIED")
+            # Next day (2027-01-01): expired
+            ev_after = evidence_audit.audit_evidence(ws, reference_date=date(2027, 1, 1))
+            self.assertEqual(ev_after["expired_ids"], ["FCT-090", "FCT-091"])
+
+            # S-01: brain-eval.yml does not auto-trigger on tag pushes
+            eval_wf = (ROOT / ".github" / "workflows" / "brain-eval.yml").read_text(encoding="utf-8")
+            self.assertNotIn("tags:", eval_wf)
+
+            # WAL target allowlist blocks writes outside permitted memory/session/track paths
+            bad_journal = ws / ".ai" / "inbox" / ".merge-txn.json"
+            _write_json(
+                bad_journal,
+                {
+                    "schema_version": "1.0",
+                    "status": "COMMITTING",
+                    "delta_ids": ["x"],
+                    "writes": {".github/workflows/pwn.yml": "evil"},
+                    "moves": [],
+                    "unlinks": [],
+                },
+            )
+            with self.assertRaises(ValueError):
+                merge_delta._apply_commit_journal(ws, bad_journal)
+            bad_journal.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

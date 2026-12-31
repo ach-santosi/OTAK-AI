@@ -206,35 +206,81 @@ def _extract_inline_refs(text: str) -> list[str]:
     return sorted(set(RE_ENTITY_ID.findall(str(text))))
 
 
+def _safe_resolve_sessions_root(workspace: Path) -> Path | None:
+    """Resolve .ai/sessions ensuring neither .ai nor .ai/sessions escapes the resolved workspace root."""
+    ws_root = workspace.resolve()
+    ai_dir = ws_root / ".ai"
+    sessions_dir = ai_dir / "sessions"
+    if not sessions_dir.exists():
+        return None
+    if ai_dir.is_symlink() or sessions_dir.is_symlink():
+        raise ValueError("SECURITY: .ai or .ai/sessions cannot be a symbolic link.")
+    resolved_sessions = sessions_dir.resolve()
+    try:
+        resolved_sessions.relative_to(ws_root)
+    except ValueError as exc:
+        raise ValueError("SECURITY: .ai/sessions resolves outside workspace root.") from exc
+    if not resolved_sessions.is_dir():
+        return None
+    return resolved_sessions
+
+
+def _assert_contained_regular_file(path: Path, sessions_root: Path, ws_root: Path) -> Path:
+    """Ensure an archive shard is a regular (non-symlink) file strictly inside sessions_root and ws_root."""
+    if path.is_symlink():
+        raise ValueError(f"SECURITY: Refusing to read symbolic link archive shard: {path.name}")
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(sessions_root)
+        resolved.relative_to(ws_root)
+    except ValueError as exc:
+        raise ValueError(f"SECURITY: Archive shard resolves outside workspace sessions dir: {path.name}") from exc
+    if not resolved.is_file():
+        raise ValueError(f"Archive shard is not a regular file: {path.name}")
+    return resolved
+
+
 def _list_archive_shards(
     workspace: Path,
     archive_overrides: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """Return ordered (relative_posix_path, content) for all archive shards (oldest -> current)."""
+    ws_root = workspace.resolve()
     overrides = archive_overrides or {}
-    sessions_dir = workspace / ".ai" / "sessions"
+    sessions_root = _safe_resolve_sessions_root(ws_root)
     parts: dict[int, tuple[str, str]] = {}
     current_rel = ".ai/sessions/archive.md"
     current_text: str | None = None
 
-    if sessions_dir.is_dir():
-        for path in sorted(sessions_dir.glob("archive*.md")):
-            if not path.is_file():
+    if sessions_root is not None:
+        for path in sorted(sessions_root.glob("archive*.md")):
+            if not path.is_symlink() and not path.is_file():
                 continue
-            rel = path.relative_to(workspace).as_posix()
+            rel = f".ai/sessions/{path.name}"
             if rel in overrides:
                 continue
+            safe_path = _assert_contained_regular_file(path, sessions_root, ws_root)
             m = RE_ARCHIVE_PART.match(path.name)
             if m:
-                parts[int(m.group(1))] = (rel, path.read_text(encoding="utf-8"))
+                part_num = int(m.group(1))
+                if part_num in parts:
+                    raise ValueError(
+                        f"Duplicate archive shard number {part_num}: '{parts[part_num][0]}' and '{rel}'."
+                    )
+                parts[part_num] = (rel, safe_path.read_text(encoding="utf-8"))
             elif path.name == "archive.md":
-                current_text = path.read_text(encoding="utf-8")
+                current_text = safe_path.read_text(encoding="utf-8")
 
     for rel, content in overrides.items():
         name = Path(rel).name
         m = RE_ARCHIVE_PART.match(name)
         if m:
-            parts[int(m.group(1))] = (rel, content)
+            part_num = int(m.group(1))
+            if part_num in parts and parts[part_num][0] != rel:
+                raise ValueError(
+                    f"Duplicate archive shard number {part_num}: '{parts[part_num][0]}' and '{rel}'."
+                )
+            parts[part_num] = (rel, content)
         elif rel == current_rel:
             current_text = content
 
@@ -613,14 +659,29 @@ def build_search_artifacts(
     sorted_postings = {term: dict(sorted(docs.items())) for term, docs in sorted(postings.items())}
     sorted_tags_index = {tag: sorted(doc_ids) for tag, doc_ids in sorted(tags_index.items())}
 
-    # Serialize graph deterministically
+    # Serialize graph deterministically — only include valid catalog entities in adjacency (S-02),
+    # and report any unresolved entity references explicitly in dangling_refs.
+    valid_catalog_ids = {str(item["id"]) for item in catalog_items}
+    raw_session_ids = set(session_id_to_docs.keys())
     graph_adj: dict[str, list[dict[str, str]]] = {}
+    dangling_refs: list[dict[str, str]] = []
+    seen_dangling: set[tuple[str, str]] = set()
+
     for node_id in sorted(edges_map):
+        if node_id not in valid_catalog_ids:
+            continue
         adj_list: list[dict[str, str]] = []
         for target_id in sorted(edges_map[node_id]):
             rels = sorted(edges_map[node_id][target_id])
-            adj_list.append({"target": target_id, "rel": ",".join(rels)})
-        graph_adj[node_id] = adj_list
+            if target_id in valid_catalog_ids:
+                adj_list.append({"target": target_id, "rel": ",".join(rels)})
+            elif target_id not in raw_session_ids:
+                pair = (node_id, target_id)
+                if pair not in seen_dangling:
+                    seen_dangling.add(pair)
+                    dangling_refs.append({"source": node_id, "target": target_id, "rel": ",".join(rels)})
+        if adj_list:
+            graph_adj[node_id] = adj_list
 
     as_of_str = reference_date.isoformat() if reference_date is not None else "init"
     return {
@@ -642,6 +703,8 @@ def build_search_artifacts(
         "graph.json": {
             "schema_version": "1.0",
             "node_count": len(graph_adj),
+            "dangling_count": len(dangling_refs),
+            "dangling_refs": dangling_refs,
             "adjacency": graph_adj,
         },
         "archive_index.json": {
@@ -654,6 +717,7 @@ def build_search_artifacts(
 
 
 def _is_catalog_item_expired(item: dict[str, Any], reference_date: date | None) -> bool:
+    """Return True iff verified fact expiry_date (verified_at + ttl_days, inclusive) is strictly before reference_date."""
     if item.get("type") != "FCT" or item.get("status") != "verified":
         return False
     if reference_date is not None:
@@ -672,13 +736,17 @@ def _load_item_content(workspace: Path, item: dict[str, Any], caches: dict[str, 
     if itype == "SESSION":
         if not isinstance(src_file, str) or not src_file or Path(src_file).is_absolute():
             return ""
-        sessions_root = (workspace / ".ai" / "sessions").resolve()
-        resolved = (workspace / src_file).resolve()
+        ws_root = workspace.resolve()
         try:
-            resolved.relative_to(sessions_root)
+            sessions_root = _safe_resolve_sessions_root(ws_root)
         except ValueError:
             return ""
-        if not resolved.is_file():
+        if sessions_root is None:
+            return ""
+        candidate = ws_root / src_file
+        try:
+            resolved = _assert_contained_regular_file(candidate, sessions_root, ws_root)
+        except ValueError:
             return ""
         cache_key = f"lines:{resolved.as_posix()}"
         lines = caches.setdefault(cache_key, resolved.read_text(encoding="utf-8").splitlines())

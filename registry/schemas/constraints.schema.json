@@ -25,7 +25,7 @@
             "type": "array",
             "maxItems": 12,
             "uniqueItems": true,
-            "items": { "type": "string", "minLength": 2, "maxLength": 40 }
+            "items": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[^\\r\\n`]{2,40}$" }
           },
           "links": {
             "type": "array",

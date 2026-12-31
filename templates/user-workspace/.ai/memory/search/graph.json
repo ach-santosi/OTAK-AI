@@ -1,5 +1,7 @@
 {
   "schema_version": "1.0",
   "node_count": 0,
+  "dangling_count": 0,
+  "dangling_refs": [],
   "adjacency": {}
 }
