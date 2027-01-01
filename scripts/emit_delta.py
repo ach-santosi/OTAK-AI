@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -21,9 +22,29 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from build_dashboard import atomic_write_text
 from merge_delta import _assert_no_symlink_components, merge_inbox
-from validate_workspace import validate_delta
+from validate_workspace import validate_config, validate_delta
+
+
+def _atomic_create_exclusive(target_path: Path, content: str) -> None:
+    """Create target_path atomically without overwriting existing files or following symlinks (anti-TOCTOU)."""
+    parent = target_path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    tmp_name = f".{target_path.name}.{os.getpid()}.{hashlib.sha256(content.encode('utf-8')).hexdigest()[:8]}.tmp"
+    tmp_path = parent / tmp_name
+    fd = os.open(str(tmp_path), flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(str(tmp_path), str(target_path))
+    finally:
+        try:
+            tmp_path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def _generate_delta_id(platform: str, created_dt: datetime, ops: list[dict[str, Any]]) -> str:
@@ -66,8 +87,14 @@ def emit_delta(
     reference_date: date | None = None,
     print_only: bool = False,
 ) -> tuple[bool, dict[str, Any] | None, list[str]]:
-    """Build, strictly validate, dry-run merge, and atomically emit 1 delta into .ai/inbox/."""
+    """Build, strictly validate, dry-run merge (fail-closed), and atomically emit 1 delta into .ai/inbox/."""
+    # Gate 0 (S-01): Reject symlinked or non-directory workspace root before canonicalization
+    if workspace.is_symlink():
+        return False, None, [f"SECURITY GATE BLOCKED: workspace root '{workspace}' must not be a symbolic link."]
+    if not workspace.is_dir():
+        return False, None, [f"WORKSPACE GATE BLOCKED: workspace '{workspace}' is not a valid directory."]
     ws_root = workspace.resolve()
+
     now_utc = datetime.now(timezone.utc)
     eff_created = created_at or now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     eff_delta_id = delta_id or _generate_delta_id(platform, now_utc, operations)
@@ -87,34 +114,45 @@ def emit_delta(
     if schema_errors:
         return False, None, [f"SCHEMA GATE BLOCKED: {e}" for e in schema_errors]
 
-    # Gate 2: Reject any symlinked .ai or .ai/inbox components before touching disk
+    # Gate 2: Reject any symlinked .ai, .ai/inbox, or .ai/config.json components before touching disk
     try:
         inbox_candidate = _assert_no_symlink_components(ws_root, [".ai", "inbox"], ".ai/inbox")
+        config_candidate = _assert_no_symlink_components(ws_root, [".ai", "config.json"], ".ai/config.json")
     except ValueError as exc:
         return False, None, [f"SECURITY GATE BLOCKED: {exc}"]
 
+    # Gate 3 (K-02 Fail-Closed): .ai/config.json is mandatory and valid; dry-run merge is NEVER skipped
+    if not config_candidate.is_file():
+        return False, None, ["WORKSPACE GATE BLOCKED: missing mandatory .ai/config.json (fail-closed)."]
+    try:
+        cfg_data = json.loads(config_candidate.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, None, [f"WORKSPACE GATE BLOCKED: invalid .ai/config.json ({exc})."]
+    cfg_errors = validate_config(cfg_data)
+    if cfg_errors:
+        return False, None, [f"WORKSPACE GATE BLOCKED: {e}" for e in cfg_errors]
+
     delta_text = json.dumps(envelope, indent=2, ensure_ascii=False) + "\n"
 
-    # Gate 3: Full semantic & state dry-run merge against current workspace (Anti-MIST, duplicate IDs, Loop Breaker, DASHBOARD <= 100 lines)
-    if (ws_root / ".ai" / "config.json").is_file():
-        ok_dry, dry_msgs = _dry_run_merge_with_candidate(
-            ws_root,
-            eff_delta_id,
-            delta_text,
-            reference_date=reference_date,
-        )
-        if not ok_dry:
-            return False, None, [f"DRY-RUN MERGE GATE BLOCKED: {m}" for m in dry_msgs]
+    ok_dry, dry_msgs = _dry_run_merge_with_candidate(
+        ws_root,
+        eff_delta_id,
+        delta_text,
+        reference_date=reference_date,
+    )
+    if not ok_dry:
+        return False, None, [f"DRY-RUN MERGE GATE BLOCKED: {m}" for m in dry_msgs]
 
     rel_target = f".ai/inbox/{eff_delta_id}.json"
     if print_only:
         return True, envelope, [f"VALIDATED (print-only): target={rel_target}"]
 
     target_path = inbox_candidate / f"{eff_delta_id}.json"
-    if target_path.exists():
+    try:
+        _atomic_create_exclusive(target_path, delta_text)
+    except FileExistsError:
         return False, None, [f"GATE BLOCKED: {rel_target} already exists in inbox."]
-    atomic_write_text(target_path, delta_text)
-    return True, envelope, [f"EMITTED: {rel_target} (schema + dry-run merge gates PASSED)."]
+    return True, envelope, [f"EMITTED: {rel_target} (schema + fail-closed dry-run merge gates PASSED)."]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -160,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ref_date = date.fromisoformat(args.as_of) if args.as_of else None
     ok, envelope, msgs = emit_delta(
-        workspace=args.workspace.resolve(),
+        workspace=args.workspace,
         platform=args.platform,
         track=args.track,
         session_id=args.session_id,

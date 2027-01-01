@@ -271,6 +271,10 @@ def merge_inbox(
     reference_date: date | None = None,
     max_archive_lines: int = MAX_ARCHIVE_LINES,
 ) -> tuple[bool, list[str]]:
+    if workspace.is_symlink():
+        return False, [f"SECURITY BLOCKED: workspace root '{workspace}' must not be a symbolic link."]
+    if not workspace.is_dir():
+        return False, [f"INVALID WORKSPACE: '{workspace}' is not a directory."]
     workspace = workspace.resolve()
     inbox_dir = workspace / ".ai" / "inbox"
     processed_dir = inbox_dir / "processed"

@@ -12,7 +12,7 @@ from pathlib import Path
 from memory_search import query_workspace
 
 
-def _format_human(result: dict) -> str:
+def _format_human(result: dict, hops: int = 1) -> str:
     lines = [
         f"Query: {result['query']!r} | Matched: {result['total_matched']}/{result['total_indexed']} indexed items"
     ]
@@ -43,7 +43,7 @@ def _format_human(result: dict) -> str:
 
     linked = result.get("linked_context", [])
     if linked:
-        lines.append("\n[1-HOP LINKED CONTEXT]")
+        lines.append(f"\n[LINKED CONTEXT (hops={hops})]")
         for rel in linked:
             rflags: list[str] = []
             if rel.get("quarantined_hypothesis"):
@@ -54,8 +54,9 @@ def _format_human(result: dict) -> str:
             loc = rel["source_file"]
             if "line_start" in rel:
                 loc = f"{loc}:{rel['line_start']}-{rel['line_end']}"
+            hop_num = rel.get("hop", 1)
             lines.append(
-                f"- [{rel['type']}:{rel['status']}] {rel['id']} ({rel['track']}) via {', '.join(rel['via'])}{rflag_str}"
+                f"- [hop={hop_num}][{rel['type']}:{rel['status']}] {rel['id']} ({rel['track']}) via {', '.join(rel['via'])}{rflag_str}"
             )
             lines.append(f"  {rel['title']} ({loc})")
             if rel.get("content"):
@@ -65,7 +66,7 @@ def _format_human(result: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Query OTAK-AI workspace memory using BM25 + status weights + 1-hop graph expansion"
+        description="Query OTAK-AI workspace memory using BM25 + status weights + 1-2 hop graph expansion"
     )
     parser.add_argument("--workspace", type=Path, required=True, help="Path to user repo-proyek root")
     parser.add_argument("--q", "--query", dest="query", type=str, default="", help="Search query string")
@@ -94,13 +95,14 @@ def main(argv: list[str] | None = None) -> int:
         else None
     )
     ref_date = date.fromisoformat(args.as_of) if args.as_of else None
+    eff_hops = max(0, min(2, args.hops))
 
     try:
         result = query_workspace(
             workspace=args.workspace.resolve(),
             query=args.query,
             top_k=args.top,
-            hops=max(0, min(2, args.hops)),
+            hops=eff_hops,
             track=args.track,
             types=type_set,
             tag_filter=args.tag,
@@ -114,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.as_json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
-        print(_format_human(result))
+        print(_format_human(result, hops=eff_hops))
     return 0
 
 

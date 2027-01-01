@@ -12,17 +12,17 @@ Pure Python standard library.
 from __future__ import annotations
 
 import argparse
+import http.client
 import ipaddress
 import json
 import re
 import socket
+import ssl
 import sys
-import urllib.error
-import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 FORBIDDEN_VERIFIED_SOURCES = frozenset({"user_opinion", "user_unverified_claim", "assumption", ""})
 WEAK_SOURCE_PATTERNS = (
@@ -38,6 +38,10 @@ STRUCTURED_REF_PATTERNS = (
     re.compile(r"(?:^|[\s(`])[\w./-]+\.(?:py|md|json|yml|yaml|pdf)\b", re.I),
 )
 RE_HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+ALLOWED_HTTP_PORTS = frozenset({80, 443})
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+MAX_LIVE_REDIRECTS = 3
+MAX_LIVE_READ_BYTES = 32768
 
 
 def _extract_first_http_url(text: str) -> str | None:
@@ -52,45 +56,158 @@ def _is_valid_http_url(text: str) -> bool:
     return _extract_first_http_url(text) is not None
 
 
-def _is_public_host(hostname: str) -> bool:
-    """SSRF guard: reject loopback, private, link-local, multicast, or reserved IPs."""
-    if not hostname or hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
-        return False
+def _is_globally_routable_ip(ip_str: str) -> bool:
     try:
-        infos = socket.getaddrinfo(hostname, None)
-    except OSError:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
         return False
-    if not infos:
+    if (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    ):
         return False
-    for info in infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            return False
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False
     return True
 
 
-def _verify_url_live(url: str, timeout: float = 5.0) -> dict[str, Any]:
-    """Perform SSRF-guarded bounded HTTP check on a cited URL (opt-in via --verify-urls)."""
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
-    if parsed.scheme not in {"http", "https"} or not _is_public_host(host):
-        return {"url": url, "status": "BLOCKED_NON_PUBLIC_HOST", "http_code": None, "title": ""}
-    req = urllib.request.Request(url, headers={"User-Agent": "OTAK-AI-EvidenceAudit/1.0"})
+def _resolve_public_ips(hostname: str, port: int) -> list[str]:
+    """Resolve DNS once and accept ONLY if EVERY resolved IP is globally routable (anti-SSRF & anti-rebinding)."""
+    clean_host = hostname.strip().lower().rstrip(".")
+    if (
+        not clean_host
+        or clean_host in {"localhost", "127.0.0.1", "::1"}
+        or clean_host.endswith((".localhost", ".local", ".internal"))
+    ):
+        return []
+    if port not in ALLOWED_HTTP_PORTS:
+        return []
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (scheme & public IP verified above)
-            code = int(getattr(resp, "status", 200))
-            body = resp.read(32768).decode("utf-8", errors="ignore")
+        infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return []
+    if not infos:
+        return []
+    ips: list[str] = []
+    for info in infos:
+        ip_str = str(info[4][0])
+        if not _is_globally_routable_ip(ip_str):
+            return []
+        if ip_str not in ips:
+            ips.append(ip_str)
+    return ips
+
+
+def _is_public_host(hostname: str) -> bool:
+    """Backward-compatible boolean wrapper around _resolve_public_ips()."""
+    return bool(_resolve_public_ips(hostname, 443))
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection bound directly to a pre-validated IP (prevents DNS rebinding)."""
+
+    def __init__(self, host: str, port: int, pinned_ip: str, timeout: float = 5.0) -> None:
+        super().__init__(host=host, port=port, timeout=timeout)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection bound to a pre-validated IP while preserving TLS SNI & cert verification for host."""
+
+    def __init__(self, host: str, port: int, pinned_ip: str, timeout: float = 5.0) -> None:
+        super().__init__(host=host, port=port, timeout=timeout, context=ssl.create_default_context())
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        raw_sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+
+
+def _open_pinned_connection(scheme: str, host: str, port: int, pinned_ip: str, timeout: float) -> http.client.HTTPConnection:
+    if scheme == "https":
+        return _PinnedHTTPSConnection(host=host, port=port, pinned_ip=pinned_ip, timeout=timeout)
+    return _PinnedHTTPConnection(host=host, port=port, pinned_ip=pinned_ip, timeout=timeout)
+
+
+def _verify_url_live(url: str, timeout: float = 5.0, max_redirects: int = MAX_LIVE_REDIRECTS) -> dict[str, Any]:
+    """Perform SSRF-guarded, IP-pinned, manual-redirect HTTP check (opt-in via --verify-urls)."""
+    current_url = url
+    for hop in range(max_redirects + 1):
+        parsed = urlparse(current_url)
+        scheme = (parsed.scheme or "").lower()
+        host = parsed.hostname or ""
+        try:
+            port = parsed.port or (443 if scheme == "https" else 80)
+        except ValueError:
+            return {"url": url, "status": "BLOCKED_NON_PUBLIC_HOST", "http_code": None, "title": ""}
+        if scheme not in {"http", "https"} or port not in ALLOWED_HTTP_PORTS:
+            return {"url": url, "status": "BLOCKED_NON_PUBLIC_HOST", "http_code": None, "title": ""}
+
+        public_ips = _resolve_public_ips(host, port)
+        if not public_ips:
+            return {
+                "url": url,
+                "status": "BLOCKED_NON_PUBLIC_HOST",
+                "http_code": None,
+                "title": "",
+                "blocked_target": current_url,
+            }
+
+        target_path = parsed.path or "/"
+        if parsed.query:
+            target_path = f"{target_path}?{parsed.query}"
+        host_header = host if (scheme == "http" and port == 80) or (scheme == "https" and port == 443) else f"{host}:{port}"
+
+        conn: http.client.HTTPConnection | None = None
+        try:
+            conn = _open_pinned_connection(scheme, host, port, public_ips[0], timeout)
+            conn.request(
+                "GET",
+                target_path,
+                headers={
+                    "Host": host_header,
+                    "User-Agent": "OTAK-AI-EvidenceAudit/1.0",
+                    "Accept": "text/html,application/json,text/plain;q=0.9,*/*;q=0.1",
+                    "Connection": "close",
+                },
+            )
+            resp = conn.getresponse()
+            code = int(resp.status)
+            if code in REDIRECT_STATUSES:
+                location = resp.getheader("Location")
+                resp.read(1024)
+                if not location:
+                    return {"url": url, "status": "HTTP_ERROR", "http_code": code, "title": ""}
+                if hop >= max_redirects:
+                    return {"url": url, "status": "TOO_MANY_REDIRECTS", "http_code": code, "title": ""}
+                current_url = urljoin(current_url, location)
+                continue
+
+            body = resp.read(MAX_LIVE_READ_BYTES).decode("utf-8", errors="ignore")
             m = RE_HTML_TITLE.search(body)
             title = " ".join(m.group(1).split())[:120] if m else ""
-            return {"url": url, "status": "REACHABLE" if 200 <= code < 400 else "HTTP_ERROR", "http_code": code, "title": title}
-    except urllib.error.HTTPError as exc:
-        return {"url": url, "status": "HTTP_ERROR", "http_code": int(exc.code), "title": ""}
-    except Exception as exc:  # noqa: BLE001
-        return {"url": url, "status": f"UNREACHABLE ({type(exc).__name__})", "http_code": None, "title": ""}
+            return {
+                "url": url,
+                "status": "REACHABLE" if 200 <= code < 400 else "HTTP_ERROR",
+                "http_code": code,
+                "title": title,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"url": url, "status": f"UNREACHABLE ({type(exc).__name__})", "http_code": None, "title": ""}
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    return {"url": url, "status": "TOO_MANY_REDIRECTS", "http_code": None, "title": ""}
 
 
 def _classify_source_format(source: str) -> str:
