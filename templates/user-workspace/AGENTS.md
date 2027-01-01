@@ -14,6 +14,7 @@
 
 ## Aturan Tulis Memori (Delta-Only Writes)
 - **Dilarang menulis ulang langsung** `.ai/memory/*.json`, `.ai/memory/search/*.json`, `DASHBOARD.md`, atau `.ai/sessions/archive*.md`.
-- Di lingkungan *executable* (Antigravity/CLI), wajib tulis delta lewat `scripts/emit_delta.py` (validasi skema + *dry-run merge* otomatis) ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` (sertakan `tags` 3–5 kata kunci ID/EN & `links` bila relevan).
+- **Mode *Repo-Mounted Shell* (Antigravity/CLI):** Wajib tulis delta lewat `scripts/emit_delta.py` (validasi skema + *dry-run merge* otomatis) ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` (sertakan `tags` 3–5 kata kunci ID/EN & `links` bila relevan).
+- **Mode Konektor GitHub *Read-Write* (ChatGPT/Claude web & mobile):** Tulis dan push langsung file `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` via konektor GitHub (gunakan Python Sandbox untuk L3 Verifier/cek skema bila tersedia).
 - Workflow `.github/workflows/brain-sync.yml` akan otomatis memvalidasi, menggabungkan delta, melakukan auto-sharding arsip *append-only* (`> 500` baris), dan merakit ulang `DASHBOARD.md` + `.ai/memory/search/`.
-- Jika konektor bersifat *read-only*, cetak blok JSON delta berlabel **"DELTA MEMORI SIAP SIMPAN"** beserta target path `.ai/inbox/...` (atau jalankan `scripts/emit_delta.py --print-only`).
+- **Fallback *Read-Only* (hanya jika izin tulis konektor dimatikan):** Cetak blok JSON delta berlabel **"DELTA MEMORI SIAP SIMPAN"** beserta target path `.ai/inbox/...` (atau jalankan `scripts/emit_delta.py --print-only`).
