@@ -22,7 +22,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from merge_delta import _assert_no_symlink_components, merge_inbox
+from merge_delta import _assert_no_symlink_ancestors, _assert_no_symlink_components, merge_inbox
 from validate_workspace import validate_config, validate_delta
 
 
@@ -88,12 +88,11 @@ def emit_delta(
     print_only: bool = False,
 ) -> tuple[bool, dict[str, Any] | None, list[str]]:
     """Build, strictly validate, dry-run merge (fail-closed), and atomically emit 1 delta into .ai/inbox/."""
-    # Gate 0 (S-01): Reject symlinked or non-directory workspace root before canonicalization
-    if workspace.is_symlink():
-        return False, None, [f"SECURITY GATE BLOCKED: workspace root '{workspace}' must not be a symbolic link."]
-    if not workspace.is_dir():
-        return False, None, [f"WORKSPACE GATE BLOCKED: workspace '{workspace}' is not a valid directory."]
-    ws_root = workspace.resolve()
+    # Gate 0 (S-01): Reject direct, parent, or multi-level symlink ancestors before canonicalization
+    try:
+        ws_root = _assert_no_symlink_ancestors(workspace)
+    except ValueError as exc:
+        return False, None, [f"SECURITY GATE BLOCKED: {exc}"]
 
     now_utc = datetime.now(timezone.utc)
     eff_created = created_at or now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")

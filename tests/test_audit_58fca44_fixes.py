@@ -187,11 +187,11 @@ class Audit58fca44FixTests(unittest.TestCase):
                 created_at="2026-12-31T13:00:10Z",
             )
             self.assertFalse(ok_e)
-            self.assertTrue(any("symbolic link" in m for m in msgs_e))
+            self.assertTrue(any("symbolic link" in m.lower() for m in msgs_e))
 
             ok_m, msgs_m = merge_delta.merge_inbox(link_ws, dry_run=True)
             self.assertFalse(ok_m)
-            self.assertTrue(any("symbolic link" in m for m in msgs_m))
+            self.assertTrue(any("symbolic link" in m.lower() for m in msgs_m))
 
             # S-02: exclusive create refuses to overwrite existing inbox file
             target_id = "20261231-130011-antigravity-ex0001"
