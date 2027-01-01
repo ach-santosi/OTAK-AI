@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -47,6 +48,28 @@ def _serialize_json(data: Any) -> str:
 
 ALLOWED_WAL_WRITE_EXACT = ("DASHBOARD.md", "LESSONS.md")
 ALLOWED_WAL_WRITE_DIRS = (".ai/memory", ".ai/sessions", "tracks")
+
+
+def _assert_no_symlink_ancestors(workspace: Path) -> Path:
+    """Walk EVERY ancestor component from filesystem root down to workspace before canonicalization.
+
+    Rejects direct workspace symlinks, parent symlinks (/tmp/parent-link/ws), and multi-level
+    ancestor symlinks (/tmp/a/link/b/ws).
+    """
+    abs_path = Path(os.path.abspath(str(workspace)))
+    for curr in list(reversed(abs_path.parents)) + [abs_path]:
+        if curr.is_symlink():
+            raise ValueError(
+                f"Symbolic link ancestor '{curr}' disallowed in workspace path: {workspace!r}"
+            )
+    if not abs_path.is_dir():
+        raise ValueError(f"Workspace path '{workspace}' is not a valid directory.")
+    resolved = abs_path.resolve()
+    if resolved != abs_path:
+        raise ValueError(
+            f"Workspace path '{workspace}' canonicalizes outside lexical path ({abs_path} != {resolved})."
+        )
+    return resolved
 
 
 def _assert_no_symlink_components(workspace_root: Path, parts: list[str], raw_label: str) -> Path:
@@ -271,11 +294,10 @@ def merge_inbox(
     reference_date: date | None = None,
     max_archive_lines: int = MAX_ARCHIVE_LINES,
 ) -> tuple[bool, list[str]]:
-    if workspace.is_symlink():
-        return False, [f"SECURITY BLOCKED: workspace root '{workspace}' must not be a symbolic link."]
-    if not workspace.is_dir():
-        return False, [f"INVALID WORKSPACE: '{workspace}' is not a directory."]
-    workspace = workspace.resolve()
+    try:
+        workspace = _assert_no_symlink_ancestors(workspace)
+    except ValueError as exc:
+        return False, [f"SECURITY BLOCKED: {exc}"]
     inbox_dir = workspace / ".ai" / "inbox"
     processed_dir = inbox_dir / "processed"
     journal_path = inbox_dir / TXN_JOURNAL_NAME
