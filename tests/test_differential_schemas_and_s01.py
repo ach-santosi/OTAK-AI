@@ -34,8 +34,54 @@ import merge_delta  # noqa: E402
 import validate_workspace  # noqa: E402
 
 
+META_SCHEMA_KEYWORDS = frozenset({"$schema", "title", "description"})
+SUPPORTED_SCHEMA_KEYWORDS = frozenset(
+    {
+        "additionalProperties",
+        "allOf",
+        "const",
+        "enum",
+        "if",
+        "items",
+        "maxItems",
+        "maxLength",
+        "maximum",
+        "minItems",
+        "minLength",
+        "minimum",
+        "not",
+        "pattern",
+        "properties",
+        "required",
+        "then",
+        "type",
+        "uniqueItems",
+    }
+)
+
+
+def _collect_schema_keywords(schema_obj: Any, out: set[str]) -> None:
+    """Recursively collect every non-metadata JSON Schema keyword used by a schema document."""
+    if isinstance(schema_obj, dict):
+        for k, v in schema_obj.items():
+            if k not in META_SCHEMA_KEYWORDS:
+                out.add(k)
+            if k == "properties" and isinstance(v, dict):
+                for prop_schema in v.values():
+                    _collect_schema_keywords(prop_schema, out)
+            else:
+                _collect_schema_keywords(v, out)
+    elif isinstance(schema_obj, list):
+        for item in schema_obj:
+            _collect_schema_keywords(item, out)
+
+
 def _eval_json_schema(schema: dict[str, Any], value: Any, path: str = "$") -> list[str]:
-    """Pure-stdlib JSON Schema Draft 2020-12 subset evaluator covering all keywords in OTAK-AI schemas."""
+    """Pure-stdlib JSON Schema Draft 2020-12 evaluator (fail-closed on any unsupported keyword)."""
+    unknown = set(schema.keys()) - META_SCHEMA_KEYWORDS - SUPPORTED_SCHEMA_KEYWORDS
+    if unknown:
+        raise ValueError(f"{path}: unsupported JSON Schema keyword(s): {sorted(unknown)}")
+
     errs: list[str] = []
 
     expected_type = schema.get("type")
@@ -60,6 +106,10 @@ def _eval_json_schema(schema: dict[str, Any], value: Any, path: str = "$") -> li
 
     if "enum" in schema and value not in schema["enum"]:
         errs.append(f"{path}: value {value!r} not in enum {schema['enum']!r}")
+
+    if "not" in schema:
+        if not _eval_json_schema(schema["not"], value, path):
+            errs.append(f"{path}: value {value!r} violated 'not' schema constraint")
 
     if isinstance(value, str):
         if "minLength" in schema and len(value) < schema["minLength"]:
@@ -361,10 +411,16 @@ class ClosingS01S02S03Tests(unittest.TestCase):
             validate_workspace.validate_facts,
             [
                 ("valid_verified", valid_fct, True),
+                ("valid_verified_url_control", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "source": "https://docs.python.org/3/"}]}, True),
+                ("verified_forbidden_user_opinion", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "source": "user_opinion"}]}, False),
+                ("verified_forbidden_user_unverified_claim", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "source": "user_unverified_claim"}]}, False),
+                ("verified_forbidden_assumption", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "source": "assumption"}]}, False),
+                ("verified_forbidden_empty_source", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "source": ""}]}, False),
                 ("verified_missing_ttl", {"schema_version": "1.0", "items": [{k: v for k, v in valid_fct["items"][0].items() if k != "ttl_days"}]}, False),
                 ("ttl_boundary_zero", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "ttl_days": 0}]}, False),
                 ("ttl_boundary_max_exceeded", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "ttl_days": 3651}]}, False),
                 ("valid_hypothesis", {"schema_version": "1.0", "items": [{"id": "HYP-001", "track": "core", "epistemic_status": "hypothesis", "claim": "Perlu diuji pada beban 5000 item.", "source": "catatan-uji"}]}, True),
+                ("hypothesis_user_opinion_quarantined_allowed", {"schema_version": "1.0", "items": [{"id": "HYP-002", "track": "core", "epistemic_status": "hypothesis", "claim": "Opini pengguna dikarantina sebagai hipotesis.", "source": "user_opinion"}]}, True),
                 ("refuted_missing_reason", {"schema_version": "1.0", "items": [{**valid_fct["items"][0], "epistemic_status": "refuted"}]}, False),
             ],
         )
@@ -439,6 +495,26 @@ class ClosingS01S02S03Tests(unittest.TestCase):
                 ("cond_lessons_append_missing_rule", {**base_delta, "operations": [{"target": "lessons", "action": "append", "payload": {"context": "only context"}}]}, False),
             ],
         )
+
+    def test_s03_evaluator_supports_every_keyword_in_all_6_schemas(self) -> None:
+        schema_files = sorted(SCHEMAS_DIR.glob("*.json"))
+        self.assertEqual(len(schema_files), 6)
+        used_keywords: set[str] = set()
+        for sf in schema_files:
+            _collect_schema_keywords(json.loads(sf.read_text(encoding="utf-8")), used_keywords)
+        unsupported = used_keywords - SUPPORTED_SCHEMA_KEYWORDS
+        self.assertEqual(
+            unsupported,
+            set(),
+            f"_eval_json_schema is missing keyword support for: {sorted(unsupported)}",
+        )
+        # Verify 'not' keyword is present in schemas and actively enforced by evaluator
+        self.assertIn("not", used_keywords)
+        self.assertEqual(_eval_json_schema({"not": {"enum": ["user_opinion"]}}, "https://example.com"), [])
+        self.assertTrue(_eval_json_schema({"not": {"enum": ["user_opinion"]}}, "user_opinion"))
+        # Fail-closed guard: unknown keyword raises ValueError instead of silently ignoring
+        with self.assertRaises(ValueError):
+            _eval_json_schema({"dependentRequired": {"a": ["b"]}}, {"a": 1})
 
 
 if __name__ == "__main__":
