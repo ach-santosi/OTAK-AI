@@ -33,14 +33,14 @@ Untuk **upgrade non-destruktif** berikutnya tanpa menyentuh data pribadi Anda, p
 
 ### Langkah 2 — Sambungkan ke Platform Pilihan Anda
 - **Antigravity:** Pasang `ach-santosi/OTAK-AI` dan `<USER>/<repo-proyek>` sebagai Project Resources — `AGENTS.md` dimuat otomatis.
-- **ChatGPT Projects / Claude Projects (iPhone, iPad, Web — Free & Berbayar):** Salin blok `<= 1.800` karakter dari [`bootstrap/project-instruction.md`](bootstrap/project-instruction.md), ganti `<USER>/<REPO-PROYEK>`, lalu hubungkan konektor/MCP GitHub (*read-write* untuk baca, tulis delta, push, & merge langsung).
+- **ChatGPT Projects / Claude Projects (iPhone, iPad, Web — Free & Berbayar):** Salin blok `<= 1.800` karakter dari [`bootstrap/project-instruction.md`](bootstrap/project-instruction.md), ganti `<USER>/<REPO-PROYEK>`, lalu hubungkan konektor/MCP GitHub (jika izin `contents: write` aktif, AI dapat menulis & push delta langsung dengan bukti commit SHA; izin PR/merge bergantung pada izin konektor/platform yang aktif; jika hanya *read-only*, gunakan fallback cetak blok JSON).
 - **Audit Tier 3 (*Cross-Model / Fresh-Context*):** Gunakan [`bootstrap/cross-model-audit-prompt.md`](bootstrap/cross-model-audit-prompt.md) di sesi baru bersih (idealnya model berbeda dari pembuat).
 
 ### Langkah 3 — Bekerja dengan *Delta-Only Writes*
-Saat lahir keputusan, fakta terverifikasi, atau progres track, AI menulis **hanya 1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` melalui:
+Saat lahir keputusan, fakta terverifikasi, atau progres track, AI mengecek kapabilitas runtime terlebih dahulu lalu menulis **hanya 1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` melalui:
 - `scripts/emit_delta.py` (di lingkungan *repo-mounted shell* seperti Antigravity/CLI),
-- tulis & push langsung via **konektor GitHub *read-write*** (ChatGPT/Claude web & mobile; dapat memakai *Python Sandbox* untuk L3 Verifier/cek skema bila tersedia), atau
-- cetak blok **"DELTA MEMORI SIAP SIMPAN"** (*fallback* jika izin konektor disetel *read-only*).
+- tulis & push langsung via **konektor GitHub berizin `contents: write`** (wajib menyertakan bukti commit SHA / hasil operasi GitHub sebelum mengklaim tersimpan; opsional *Python Sandbox* bila skrip disalin persis dari `OTAK-AI`), atau
+- cetak blok **"DELTA MEMORI SIAP SIMPAN"** (*fallback* jika konektor *read-only* atau izin tulis gagal).
 
 Workflow `.github/workflows/brain-sync.yml` di `repo-proyek` Anda otomatis memanggil `rw-memory-sync.yml@v1` untuk:
 1. Memvalidasi & menggabungkan delta secara atomik (`merge_delta.py`),

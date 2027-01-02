@@ -24,13 +24,15 @@ Setelah instalasi di [`docs/SETUP_GUIDE.md`](SETUP_GUIDE.md) selesai, panduan in
 
 ## 2. Perbandingan 3 Mode Runtime (Berbasis GitHub)
 
-Seluruh platform berbagi **arsitektur memori GitHub yang identik** (`Delta Inbox` → CI `brain-sync.yml` → `DASHBOARD.md` + `.ai/memory/search/`). Perbedaannya hanya pada cara menjalankan skrip Python lokal sebelum push:
+Seluruh platform berbagi **arsitektur memori GitHub yang identik** (`Delta Inbox` → CI `brain-sync.yml` → `DASHBOARD.md` + `.ai/memory/search/`). Sebelum memilih mode tulis, AI **wajib mengecek kapabilitas aktual** konektor/runtime yang aktif (jangan mengasumsikan izin tulis atau izin PR/merge tersedia tanpa verifikasi):
 
 | Mode Runtime | Contoh Platform | Tulis & Push Delta | Validasi Keras | Pencarian Memori & L3 Verifier |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. *Repo-Mounted Shell*** | Antigravity, CLI lokal, Codex/Claude Code | Wajib lewat `scripts/emit_delta.py` → push | **Pra-push** (`emit_delta.py`) + **Saat push** (CI `merge_delta.py`) | Jalankan `query_memory.py` & seluruh 4 L3 Verifier langsung pada seluruh folder repo |
-| **2. Konektor GitHub *Read-Write*** | ChatGPT & Claude (Web & Mobile, Free/Paid) | Tulis & push langsung `.ai/inbox/*.json` via konektor GitHub (bisa buat PR & merge) | **Saat push** oleh CI `merge_delta.py` (+ opsional cek skema di *Python Sandbox*) | Baca indeks statis `.ai/memory/search/*.json` via konektor; jalankan kalkulator/linter L3 (`unit_economics_calc.py`, `claim_citation_linter.py`) di *Python Sandbox* bila tersedia |
-| **3. *Fallback Read-Only*** | Hanya jika izin tulis konektor sengaja dimatikan | AI mencetak blok **`DELTA MEMORI SIAP SIMPAN`** untuk Anda salin ke GitHub | **Saat commit** oleh CI `merge_delta.py` | Baca indeks statis `.ai/memory/search/*.json` |
+| **1. *Repo-Mounted Shell*** | Antigravity, CLI lokal, Codex/Claude Code | Wajib lewat `scripts/emit_delta.py` → push (+ bukti commit SHA) | **Pra-push** (`emit_delta.py`) + **Saat push** (CI `merge_delta.py`) | Jalankan `query_memory.py` & seluruh 4 L3 Verifier langsung pada seluruh folder repo |
+| **2. Konektor GitHub *Read-Write*** (`contents: write`) | ChatGPT & Claude (Web & Mobile, bila izin tulis aktif) | Tulis & push langsung `.ai/inbox/*.json` via konektor + **wajib sertakan bukti commit SHA / URL file** *(izin buat/merge PR bersifat terpisah & tidak diasumsikan universal)* | **Saat push** oleh CI `merge_delta.py` | Baca indeks statis `.ai/memory/search/*.json` via konektor; jalankan L3 Verifier di *Python Sandbox* hanya jika source skrip persis disalin dari `OTAK-AI` (lihat Bagian 7) |
+| **3. *Fallback Read-Only*** | Konektor tanpa izin tulis atau gagal push | AI mencetak blok **`DELTA MEMORI SIAP SIMPAN`** untuk Anda salin ke GitHub | **Saat commit** oleh CI `merge_delta.py` | Baca indeks statis `.ai/memory/search/*.json` |
+
+> **Aturan Bukti Simpan:** AI **dilarang mengklaim** delta sudah tersimpan di GitHub sebelum operasi tulis/push mengembalikan konfirmasi berhasil (commit SHA, URL file, atau URL PR). Jika operasi tulis gagal/ditolak izin, wajib langsung turun ke *Fallback Read-Only*.
 
 ---
 
@@ -143,10 +145,12 @@ Saat memori sudah mencapai puluhan keputusan dan ratusan baris arsip:
 
 ---
 
-## 7. Menjalankan 4 L3 Verifier Secara Langsung (Opsional)
+## 7. Menjalankan 4 L3 Verifier Secara Langsung & Prosedur *Python Sandbox*
 
-Di lingkungan shell (atau *Python Sandbox* untuk verifier non-repo), keempat skrip ini berjalan dengan Python 3 stdlib murni (0 `pip install`):
+Keempat skrip L3 Verifier ditulis dengan **Python 3 stdlib murni (0 `pip install`)**.
 
+### A. Di Lingkungan *Repo-Mounted Shell* (Antigravity / CLI)
+Jalankan langsung dari direktori `OTAK-AI`:
 ```bash
 # 1. Kalkulator Unit Economics & Sensitivitas (Strategy)
 python3 scripts/verifiers/unit_economics_calc.py \
@@ -163,15 +167,25 @@ python3 scripts/verifiers/security_hygiene_audit.py --target /path/ke/repo-targe
 python3 scripts/verifiers/claim_citation_linter.py --input /path/ke/dokumen.md --mode prd
 ```
 
+### B. Prosedur Wajib di *Python Sandbox* (ChatGPT / Non-Shell)
+Karena *Python Sandbox* berjalan di container terisolasi dan **tidak otomatis memiliki checkout repositori GitHub**, ikuti 3 langkah wajib ini agar tetap patuh pada *Zero-Trust*:
+1. **Ambil Source Persis dari Commit Terpin:** Baca isi file `scripts/verifiers/<nama_skrip>.py` dari `ach-santosi/OTAK-AI` sesuai `brain_version` / commit SHA aktif lewat konektor GitHub, lalu simpan utuh ke container sandbox (**dilarang** menulis ulang/mengarang skrip pengganti sendiri).
+2. **Sediakan Input Sesuai Kebutuhan Skrip:**
+   - **Skrip mandiri (cukup 1 file + input):** `unit_economics_calc.py` (cukup argumen angka/JSON) dan `claim_citation_linter.py` (cukup file draf Markdown).
+   - **Skrip berbasis direktori workspace/repo:** `evidence_audit.py` (membutuhkan `.ai/memory/facts.json` & struktur workspace) dan `security_hygiene_audit.py` (membutuhkan file/folder kode & workflow target ikut disalin ke sandbox).
+3. **Pisahkan Status Output Secara Tegas:**
+   - Jika skrip persis dari `OTAK-AI` benar-benar dieksekusi di sandbox: cantumkan **`EXECUTED (L3 @ <ref/SHA>)`** beserta keluaran aktualnya.
+   - Jika skrip tidak tersedia atau tidak dieksekusi: cantumkan **`MANUAL REVIEW ([BELUM DIEKSEKUSI AUDITOR])`** — **dilarang** mengklaim L3 Verifier telah dijalankan.
+
 ---
 
 ## 8. Upgrade `repo-proyek` Tanpa Menghapus Data Pribadi
 
 Saat `ach-santosi/OTAK-AI` merilis pembaruan `AGENTS.md`, skema indeks, atau template:
 1. **Via GitHub Actions (Tanpa Laptop):**
-   Jalankan workflow **`template-sync`** di tab **Actions** repo privat Anda (`mode: upgrade`) yang memanggil `ach-santosi/OTAK-AI/.github/workflows/rw-template-sync.yml@v1`.
-   - Dengan `GITHUB_TOKEN` bawaan, sistem otomatis memakai `--skip-workflows` agar `AGENTS.md` tetap ter-upgrade aman tanpa bentrok izin GitHub App.
-   - Jika ingin `.github/workflows/brain-sync.yml` ikut diperbarui otomatis, tambahkan secret opsional `workflow_token` ber-scope `workflows: write`.
+   Template standar sudah menyertakan caller workflow **`.github/workflows/template-sync.yml`** (`OTAK-AI Template Upgrade`). Buka tab **Actions** di repo privat Anda → pilih **`OTAK-AI Template Upgrade`** → klik **Run workflow** (`mode: upgrade`).
+   - Dengan `GITHUB_TOKEN` bawaan, sistem otomatis memakai `--skip-workflows` agar `AGENTS.md` dan indeks tetap ter-upgrade aman tanpa bentrok izin GitHub App.
+   - Jika ingin `.github/workflows/brain-sync.yml` & `.github/workflows/template-sync.yml` ikut diperbarui otomatis, tambahkan repository secret opsional bernama **`WORKFLOW_TOKEN`** (PAT/App token ber-scope `contents: write` dan `workflows: write`), yang otomatis diteruskan ke `workflow_token`.
 2. **Via CLI:**
    ```bash
    python3 /path/ke/OTAK-AI/scripts/sync_template.py \

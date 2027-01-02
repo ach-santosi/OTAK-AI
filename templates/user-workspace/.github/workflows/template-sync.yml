@@ -1,0 +1,25 @@
+name: OTAK-AI Template Upgrade
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Sync mode (upgrade)"
+        required: true
+        default: "upgrade"
+        type: choice
+        options:
+          - upgrade
+
+permissions:
+  contents: write
+
+jobs:
+  upgrade:
+    uses: ach-santosi/OTAK-AI/.github/workflows/rw-template-sync.yml@v1
+    with:
+      mode: ${{ inputs.mode }}
+      brain_repo: ach-santosi/OTAK-AI
+      brain_ref: v1
+    secrets:
+      workflow_token: ${{ secrets.WORKFLOW_TOKEN }}

@@ -322,6 +322,48 @@ class Audit58fca44FixTests(unittest.TestCase):
             self.assertGreater(rep["counts"]["SEDANG"], 0)
             self.assertEqual(rep["verdict"], "PERINGATAN")
 
+    def test_pr17_sedang01_template_sync_caller_workflow(self) -> None:
+        import sync_template
+        import validate_brain
+
+        tpl_dir = ROOT / "templates" / "user-workspace"
+        ts_tpl = tpl_dir / ".github" / "workflows" / "template-sync.yml"
+        self.assertTrue(ts_tpl.is_file(), "template-sync.yml caller workflow must ship in templates/user-workspace")
+
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "user-repo"
+            ok, msgs = sync_template.sync_workspace(
+                template_dir=tpl_dir,
+                target_dir=target,
+                mode="init",
+                owner_handle="tester",
+                brain_repo="ach-santosi/OTAK-AI",
+                brain_version="97954dbfe4b0b794b41a6dc6df8a9115d69b0169",
+                skip_workflows=False,
+            )
+            self.assertTrue(ok, msgs)
+            ts_dst = target / ".github" / "workflows" / "template-sync.yml"
+            self.assertTrue(ts_dst.is_file())
+            ts_text = ts_dst.read_text(encoding="utf-8")
+            self.assertIn("rw-template-sync.yml@97954dbfe4b0b794b41a6dc6df8a9115d69b0169", ts_text)
+            self.assertIn("brain_ref: 97954dbfe4b0b794b41a6dc6df8a9115d69b0169", ts_text)
+            self.assertIn("workflow_token: ${{ secrets.WORKFLOW_TOKEN }}", ts_text)
+
+            # Upgrade with --skip-workflows must not fail or overwrite workflow files
+            ts_dst.write_text("# custom local marker\n", encoding="utf-8")
+            ok2, msgs2 = sync_template.sync_workspace(
+                template_dir=tpl_dir,
+                target_dir=target,
+                mode="upgrade",
+                skip_workflows=True,
+            )
+            self.assertTrue(ok2, msgs2)
+            self.assertEqual(ts_dst.read_text(encoding="utf-8"), "# custom local marker\n")
+            self.assertTrue(any("template-sync.yml" in m and "--skip-workflows" in m for m in msgs2))
+
+        # validate_brain must pass on current repo (includes template-sync.yml check)
+        self.assertEqual(validate_brain.validate_brain(ROOT, require_skill_files=True), [])
+
 
 if __name__ == "__main__":
     unittest.main()

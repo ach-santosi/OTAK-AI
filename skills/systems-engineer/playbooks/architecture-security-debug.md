@@ -51,5 +51,5 @@ Sebuah solusi teknis dinyatakan **PASS** hanya jika seluruh butir berikut terpen
   ```
   Sertakan jumlah file terpindai, status `KRITIS/SEDANG/RINGAN`, dan hasil unit test aktual di respons.
 - **Konektor GitHub Non-Shell (ChatGPT/Claude Web & Mobile) & *Fallback Read-Only*:**
-  - Periksa manual seluruh 6 kategori tabel *Failure Modes* pada potongan kode/diff yang terbaca via konektor GitHub (atau jalankan cek statis terbatas di *Python Sandbox* bila tersedia).
-  - Tandai tegas bagian yang belum dieksekusi di runtime sebagai `[BELUM TERBUKTI — PERLU UJI EKSEKUSI]` dan berikan perintah CLI siap salin untuk pemilik.
+  - Jika *Python Sandbox* tersedia dan source persis `scripts/verifiers/security_hygiene_audit.py` (`@<brain_version/SHA>`) beserta file target disalin ke sandbox, jalankan lalu laporkan **`EXECUTED (L3 @ <ref/SHA>)`**.
+  - Jika skrip tidak dieksekusi: laporkan **`MANUAL REVIEW ([BELUM DIEKSEKUSI AUDITOR])`**, periksa manual seluruh 6 kategori tabel *Failure Modes* pada potongan kode/diff yang terbaca, tandai bagian belum teruji sebagai `[BELUM TERBUKTI — PERLU UJI EKSEKUSI]`, dan berikan perintah CLI siap salin untuk pemilik.

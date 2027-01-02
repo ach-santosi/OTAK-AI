@@ -51,16 +51,17 @@ Pilih **salah satu** dari 3 jalur di bawah sesuai perangkat Anda:
 4. Tunggu beberapa detik hingga commit masuk ke GitHub.
 
 ### Jalur B — Lewat ChatGPT atau Claude dengan Konektor GitHub *Read-Write* (HP / Web)
-Karena konektor GitHub di ChatGPT dan Claude mendukung **baca, tulis, push, dan merge**, Anda bisa menginisialisasi langsung dari HP tanpa terminal:
-1. Hubungkan konektor GitHub ke akun Anda dan pastikan akses ke `<USER>/<repo-proyek>` aktif.
+Jika konektor GitHub pada akun & perangkat Anda memiliki izin tulis (`contents: write`) ke `<USER>/<repo-proyek>`, Anda bisa menginisialisasi langsung tanpa terminal:
+1. Hubungkan konektor GitHub ke akun Anda, lalu pastikan konektor aktif dan memiliki izin **`contents: write`** ke `<USER>/<repo-proyek>` *(ketersediaan izin tulis dan izin PR/merge bergantung pada konfigurasi konektor/platform yang aktif; jika ternyata hanya read-only, gunakan Jalur A atau Jalur C)*.
 2. Kirim prompt ini di chat *(ganti `<GITHUB_HANDLE_ANDA>` dan `<repo-proyek>`)*:
    ```text
-   Baca seluruh struktur folder templates/user-workspace/ dari repo publik ach-santosi/OTAK-AI,
-   lalu salin seluruh file tersebut ke root repo privat <GITHUB_HANDLE_ANDA>/<repo-proyek> di branch main.
-   Pada file .ai/config.json, ubah "owner_handle" menjadi "<GITHUB_HANDLE_ANDA>".
-   Pastikan .github/workflows/brain-sync.yml juga ikut tersalin.
+   Periksa dulu kemampuan aktual konektor GitHub saya pada <GITHUB_HANDLE_ANDA>/<repo-proyek>.
+   Jika memiliki izin tulis (contents: write), baca seluruh struktur folder templates/user-workspace/
+   dari repo publik ach-santosi/OTAK-AI, lalu salin ke root <GITHUB_HANDLE_ANDA>/<repo-proyek> di branch main.
+   Ubah "owner_handle" di .ai/config.json menjadi "<GITHUB_HANDLE_ANDA>", pastikan .github/workflows/brain-sync.yml
+   dan .github/workflows/template-sync.yml ikut tersalin, lalu sertakan commit SHA sebagai bukti push berhasil.
    ```
-3. Cek tab **Actions** di GitHub untuk memastikan workflow `OTAK-AI Memory Sync` sudah terdaftar.
+3. Cek tab **Actions** di GitHub untuk memastikan workflow `OTAK-AI Memory Sync` dan `OTAK-AI Template Upgrade` sudah terdaftar.
 
 ### Jalur C — Lewat Terminal / Laptop (CLI)
 ```bash
@@ -83,8 +84,8 @@ git push origin main
 ```
 
 > **Catatan Pin Versi (`brain_version`):**
-> - Untuk pemakaian stabil setelah rilis publik `v1.0.0`, biarkan nilai default `"v1"` di `.ai/config.json` dan `@v1` di `.github/workflows/brain-sync.yml`.
-> - Jika Anda menguji versi pra-rilis (*dogfooding* sebelum tag `v1` terbit), pin keduanya ke **commit SHA 40-karakter penuh** dari branch `main` `ach-santosi/OTAK-AI`.
+> - Untuk pemakaian stabil setelah rilis publik `v1.0.0`, biarkan nilai default `"v1"` di `.ai/config.json`, `.github/workflows/brain-sync.yml`, dan `.github/workflows/template-sync.yml`.
+> - Jika Anda menguji versi pra-rilis (*dogfooding* sebelum tag `v1` terbit), pin ketiganya ke **commit SHA 40-karakter penuh** dari branch `main` `ach-santosi/OTAK-AI`.
 
 ---
 
@@ -104,13 +105,16 @@ Anda bebas memakai **satu platform saja** atau **ketiganya sekaligus** — semua
 2. Buka [`bootstrap/project-instruction.md`](../bootstrap/project-instruction.md) dan salin seluruh isi blok ` ```markdown ... ``` ` (`<= 1.800` karakter).
 3. Tempel ke kolom **Project Instructions**, lalu ganti `<USER>/<REPO-PROYEK>` dengan nama repo privat Anda (contoh: `budi/otak-pribadi`).
 4. Aktifkan **konektor GitHub** pada sesi/Project tersebut.
-5. **Cara kerja:** ChatGPT akan membaca otak & memori langsung dari GitHub, dapat menjalankan skrip Python stdlib di *Python Sandbox* bila tersedia, lalu **langsung menulis & push** file delta ke `.ai/inbox/*.json` (atau membuka/merge PR untuk Tier 3).
+5. **Pemeriksaan Kemampuan & Cara Kerja:** Di sesi pertama, AI wajib mengecek izin aktual konektor sebelum memilih mode tulis:
+   - Jika izin **`contents: write`** aktif: AI langsung menulis & push file `.ai/inbox/*.json` ke GitHub lalu wajib menyertakan **commit SHA / URL file** sebagai bukti penyimpanan berhasil.
+   - Izin **buat/merge PR** bersifat terpisah dari `contents: write` (bergantung pada konfigurasi konektor/platform aktif); jika izin PR/merge tidak tersedia, lakukan merge PR Tier 3 langsung di aplikasi GitHub mobile/web.
+   - Jika konektor ternyata hanya **read-only**, AI otomatis turun ke *Fallback Read-Only* dan mencetak blok **"DELTA MEMORI SIAP SIMPAN"**.
 
 ### Opsi 3 — Claude Projects (Web, iPhone, iPad — Free & Berbayar)
 1. Buat **Project** baru di Claude (mis. `OTAK-AI`).
 2. Salin isi blok ` ```markdown ... ``` ` dari [`bootstrap/project-instruction.md`](../bootstrap/project-instruction.md) ke **Project Instructions**, lalu ganti `<USER>/<REPO-PROYEK>` dengan repo privat Anda.
-3. Hubungkan **konektor/MCP GitHub** dengan izin baca & tulis ke repo privat Anda.
-4. **Cara kerja:** Sama seperti ChatGPT — Claude membaca `CORE_BUNDLE.md` + `DASHBOARD.md` lalu langsung menulis & push file `.ai/inbox/*.json` via konektor GitHub.
+3. Hubungkan **konektor/MCP GitHub** dengan izin baca & tulis (`contents: write`) ke repo privat Anda.
+4. **Pemeriksaan Kemampuan & Cara Kerja:** Sama seperti Opsi 2 — Claude mengecek izin aktual konektor terlebih dahulu, menulis & push `.ai/inbox/*.json` beserta bukti commit SHA bila `contents: write` aktif (PR/merge hanya bila izin PR tersedia), atau turun ke *Fallback Read-Only* bila izin tulis tidak aktif.
 
 ---
 

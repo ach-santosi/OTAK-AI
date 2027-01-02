@@ -305,7 +305,7 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
                     f"Reusable workflow .github/workflows/{wf_name} must clone OTAK-AI into runner.temp (outside workspace)."
                 )
 
-    # Verify template caller workflow does not combine paths & paths-ignore (invalid GitHub Actions syntax)
+    # Verify template caller workflows (brain-sync.yml & template-sync.yml)
     caller_wf = template_dir / ".github" / "workflows" / "brain-sync.yml"
     if caller_wf.is_file():
         caller_text = "\n".join(
@@ -315,6 +315,24 @@ def validate_brain(root: Path, require_skill_files: bool = True) -> list[str]:
             r"^\s*paths-ignore\s*:", caller_text, flags=re.MULTILINE
         ):
             errors.append("templates/user-workspace/.github/workflows/brain-sync.yml cannot mix paths and paths-ignore.")
+
+    template_sync_wf = template_dir / ".github" / "workflows" / "template-sync.yml"
+    if not template_sync_wf.is_file():
+        errors.append("Missing required template caller workflow: templates/user-workspace/.github/workflows/template-sync.yml")
+    else:
+        ts_text = "\n".join(
+            line
+            for line in template_sync_wf.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        if "workflow_dispatch:" not in ts_text:
+            errors.append("templates/user-workspace/.github/workflows/template-sync.yml must define 'workflow_dispatch:'.")
+        if "rw-template-sync.yml@" not in ts_text:
+            errors.append("templates/user-workspace/.github/workflows/template-sync.yml must call 'rw-template-sync.yml@'.")
+        if "upgrade" not in ts_text or "workflow_token" not in ts_text:
+            errors.append(
+                "templates/user-workspace/.github/workflows/template-sync.yml must expose 'upgrade' mode and optional 'workflow_token' secret."
+            )
 
     # 8. Promptfoo behavioral evals structure
     evals_dir = root / "evals"
