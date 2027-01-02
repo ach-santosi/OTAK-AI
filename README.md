@@ -8,10 +8,18 @@
 
 ---
 
-## Panduan 3 Langkah Plug-and-Play
+## Panduan Pengguna Rinci (`docs/`)
+Baru pertama kali memakai `OTAK-AI`? Ikuti panduan lengkap langkah demi langkah:
+1. **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)** — Instalasi dari nol (Antigravity, ChatGPT Web/Mobile, Claude Web/Mobile, & CLI), izin GitHub Actions, personalisasi `PROFILE.md`, hingga *smoke test* 2 menit.
+2. **[`docs/DAILY_WORKFLOW.md`](docs/DAILY_WORKFLOW.md)** — Cara pakai harian di HP, perbedaan 3 mode runtime, 3 Tier eksekusi, contoh prompt 7 Skill + L2 Playbook + L3 Verifier, contoh JSON delta, `HANDOVER`, pencarian memori, & upgrade template.
+3. **[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)** — Solusi cepat error GitHub Actions, validasi delta/Anti-MIST, perilaku chat, & perintah diagnostik.
+
+---
+
+## Ringkasan Cepat 3 Langkah Plug-and-Play
 
 ### Langkah 1 — Buat `repo-proyek` Privat Anda
-Buat repositori privat baru di akun GitHub Anda (mis. `<USER>/otak-pribadi`), lalu inisialisasi struktur awal dari `templates/user-workspace/`:
+Buat repositori privat baru di akun GitHub Anda (mis. `<USER>/otak-pribadi`), aktifkan **Settings → Actions → General → Read and write permissions**, lalu inisialisasi dari `templates/user-workspace/` (via Antigravity, konektor GitHub *read-write* ChatGPT/Claude, atau CLI):
 ```bash
 git clone https://github.com/ach-santosi/OTAK-AI.git /tmp/OTAK-AI
 python3 /tmp/OTAK-AI/scripts/sync_template.py \
@@ -24,12 +32,17 @@ python3 /tmp/OTAK-AI/scripts/sync_template.py \
 Untuk **upgrade non-destruktif** berikutnya tanpa menyentuh data pribadi Anda, panggil Reusable Workflow `ach-santosi/OTAK-AI/.github/workflows/rw-template-sync.yml@v1` dengan `mode: upgrade` (dengan `GITHUB_TOKEN` default, sistem otomatis memakai `--skip-workflows` agar `AGENTS.md` tetap ter-upgrade tanpa bentrok izin `workflows`; sertakan secret opsional `workflow_token` ber-scope `workflows: write` jika ingin menyinkronkan `.github/workflows/brain-sync.yml` otomatis).
 
 ### Langkah 2 — Sambungkan ke Platform Pilihan Anda
-- **ChatGPT Projects / Claude Projects (iPhone, iPad, Web):** Salin blok `<= 1.800` karakter dari [`bootstrap/project-instruction.md`](bootstrap/project-instruction.md), ganti `<USER>/<REPO-PROYEK>`, lalu hubungkan konektor/MCP GitHub Anda.
-- **Antigravity:** Pasang `ach-santosi/OTAK-AI` dan `<USER>/<repo-proyek>` sebagai Project Resources — `AGENTS.md` akan dimuat otomatis.
+- **Antigravity:** Pasang `ach-santosi/OTAK-AI` dan `<USER>/<repo-proyek>` sebagai Project Resources — `AGENTS.md` dimuat otomatis.
+- **ChatGPT Projects / Claude Projects (iPhone, iPad, Web — Free & Berbayar):** Salin blok `<= 1.800` karakter dari [`bootstrap/project-instruction.md`](bootstrap/project-instruction.md), ganti `<USER>/<REPO-PROYEK>`, lalu hubungkan konektor/MCP GitHub (*read-write* untuk baca, tulis delta, push, & merge langsung).
 - **Audit Tier 3 (*Cross-Model / Fresh-Context*):** Gunakan [`bootstrap/cross-model-audit-prompt.md`](bootstrap/cross-model-audit-prompt.md) di sesi baru bersih (idealnya model berbeda dari pembuat).
 
 ### Langkah 3 — Bekerja dengan *Delta-Only Writes*
-Saat lahir keputusan, fakta terverifikasi, atau progres track, AI menulis **hanya 1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` melalui gerbang keras `scripts/emit_delta.py` (di lingkungan *executable*) atau mencetak blok **"DELTA MEMORI SIAP SIMPAN"** jika konektor *read-only*. Workflow `.github/workflows/brain-sync.yml` di `repo-proyek` Anda otomatis memanggil `rw-memory-sync.yml@v1` untuk:
+Saat lahir keputusan, fakta terverifikasi, atau progres track, AI menulis **hanya 1 file delta kecil** ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` melalui:
+- `scripts/emit_delta.py` (di lingkungan *repo-mounted shell* seperti Antigravity/CLI),
+- tulis & push langsung via **konektor GitHub *read-write*** (ChatGPT/Claude web & mobile; dapat memakai *Python Sandbox* untuk L3 Verifier/cek skema bila tersedia), atau
+- cetak blok **"DELTA MEMORI SIAP SIMPAN"** (*fallback* jika izin konektor disetel *read-only*).
+
+Workflow `.github/workflows/brain-sync.yml` di `repo-proyek` Anda otomatis memanggil `rw-memory-sync.yml@v1` untuk:
 1. Memvalidasi & menggabungkan delta secara atomik (`merge_delta.py`),
 2. Memindahkan delta terproses ke `.ai/inbox/processed/`,
 3. Merakit ulang `DASHBOARD.md` (`<= 100` baris), `.ai/memory/index.json`, dan `.ai/memory/search/*.json` (`build_dashboard.py`).
@@ -37,10 +50,10 @@ Saat lahir keputusan, fakta terverifikasi, atau progres track, AI menulis **hany
 ---
 
 ## 3 Pilar + 2 Lapisan Kedalaman (`v1.0.0`)
-1. **Anti-Lupa (*Knowledge Triage* + *Delta-Only Writes*):** Memisahkan `constraints.json` (*verbatim*, dilarang dirangkum), `decisions.json`, `facts.json` vs `hypotheses`, `PROFILE.md`/`LESSONS.md`, dan `sessions/archive.md` (*append-only* dengan auto-sharding `archive-partN.md` saat `> 500` baris). Di lingkungan *executable*, `scripts/emit_delta.py` memvalidasi skema + *dry-run merge* sebelum menulis ke `.ai/inbox/`.
+1. **Anti-Lupa (*Knowledge Triage* + *Delta-Only Writes*):** Memisahkan `constraints.json` (*verbatim*, dilarang dirangkum), `decisions.json`, `facts.json` vs `hypotheses`, `PROFILE.md`/`LESSONS.md`, dan `sessions/archive.md` (*append-only* dengan auto-sharding `archive-partN.md` saat `> 500` baris). Di lingkungan *repo-mounted shell*, `scripts/emit_delta.py` memvalidasi skema + *dry-run merge* sebelum menulis ke `.ai/inbox/`.
 2. **Anti-Putar (*No Re-litigation Gate* + *Loop Breaker 2/2*):** Opsi `[REJECTED]` wajib menyertakan bukti & `reopen_condition`; kegagalan `2/2` atau `hypothesis_hash` identik otomatis memicu `ESCALATION_REQUIRED`.
 3. **Berani Menolak Berbasis Bukti (*Evidence-Gated Anti-Sycophancy*):** Alur `Klaim → Verifikasi → Putusan`, tahan tekanan multi-turn (*Anti-Flip Under Pressure*), larangan menolak tanpa data, dan karantina opini (*Anti-MIST*).
-4. **Hybrid Large-Scale Memory Retrieval (0 Server, 0 API Key):** *Write-time semantic expansion* (`tags` + `links`) + indeks statis `.ai/memory/search/` (`catalog.json`, `inverted_index.json`, `graph.json`, `archive_index.json`) untuk konektor mobile + mesin kueri lokal `scripts/query_memory.py` (Okapi BM25 + ekspansi sinonim ID↔EN + *fuzzy char 3-gram* + bobot status & *recency* + ekspansi graf 1–2 hop).
+4. **Hybrid Large-Scale Memory Retrieval (0 Server, 0 API Key):** *Write-time semantic expansion* (`tags` + `links`) + indeks statis `.ai/memory/search/` (`catalog.json`, `inverted_index.json`, `graph.json`, `archive_index.json`) untuk konektor GitHub + mesin kueri lokal `scripts/query_memory.py` (Okapi BM25 + ekspansi sinonim ID↔EN + *fuzzy char 3-gram* + bobot status & *recency* + ekspansi graf 1–2 hop).
 5. **3-Layer Specialist Skills (*Progressive Disclosure* — 7/7 Domain Lengkap):**
    - **L1 — Core Skill Router (`skills/<id>.md`, `<= 150` baris):** 7 talenta *composable* dengan `conflicts_with`.
    - **L2 — Specialist Playbooks (`skills/<id>/playbooks/*.md`, `<= 220` baris, maks. 1 aktif):** 7 playbook senior untuk seluruh 7 skill (`architecture-security-debug`, `evidence-synthesis`, `unit-economics-strategy`, `tier3-adversarial-audit`, `prd-mvp-spec`, `executive-triage-handoff`, `evidence-backed-writing`).
@@ -49,6 +62,7 @@ Saat lahir keputusan, fakta terverifikasi, atau progres track, AI menulis **hany
 ## Struktur Repositori (`v1.0.0`)
 | Path | Fungsi |
 | :--- | :--- |
+| `docs/` | Panduan pengguna lengkap: `SETUP_GUIDE.md`, `DAILY_WORKFLOW.md`, & `TROUBLESHOOTING.md` |
 | `core/` | 4 modul aturan sumber: `KERNEL.md`, `TIERS.md`, `EPISTEMIC.md`, `MEMORY_PROTOCOL.md` |
 | `dist/CORE_BUNDLE.md` | Gabungan terkompilasi `core/*.md` (`<= 8 KB`) untuk 1x baca cepat di mobile |
 | `bootstrap/` | `project-instruction.md` (`<= 1.800` kar.) & `cross-model-audit-prompt.md` (Tier 3) |
@@ -72,6 +86,6 @@ python3 -m unittest discover -s tests -p "test_*.py" -v
 
 ## Batasan Nyata (Transparansi Arsitektur 0-Server)
 - **Retrieval** menggunakan Okapi BM25 + sinonim ID↔EN + *fuzzy char 3-gram* + graf 1–2 hop (bukan *vector embedding* semantik penuh).
-- **Hard gate penulisan (`emit_delta.py`)** berjalan di lingkungan *executable* (Antigravity/CLI); pada konektor mobile *read-only* (ChatGPT/Claude), kepatuhan tetap divalidasi secara keras di sisi CI (`merge_delta.py`).
+- **Hard gate penulisan lintas runtime:** Di lingkungan *repo-mounted shell* (Antigravity/CLI), `emit_delta.py` memvalidasi sebelum push; di konektor GitHub *read-write* (ChatGPT/Claude web & mobile), AI langsung menulis/push `.ai/inbox/*.json` dan validasi keras ditegakkan oleh CI (`merge_delta.py`) saat push (dengan opsi cek L3/JSON via *Python Sandbox* bila tersedia).
 - **L3 Verifiers** adalah analisis statis / heuristik format (kecuali `--verify-urls` untuk status HTTP dan `--with-external` untuk SAST lokal), bukan pengganti DAST, *penetration test*, atau verifikasi kebenaran faktual isi halaman eksternal.
 - **Evaluasi Promptfoo (`brain-eval.yml`)** dijalankan manual via `workflow_dispatch` dan memerlukan API key provider.

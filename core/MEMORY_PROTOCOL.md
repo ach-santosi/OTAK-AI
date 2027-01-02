@@ -15,6 +15,5 @@
 
 ## 3. Delta-Only Writes (Anti *Context Collapse*)
 - **Dilarang menulis ulang langsung** file memori utama (`constraints/decisions/facts.json`, `archive*.md`).
-- **Hard Gate CLI:** Di lingkungan *executable*, wajib tulis delta lewat `scripts/emit_delta.py` (validasi skema + *dry-run merge* sebelum menulis ke `.ai/inbox/`); CI (`merge_delta.py`) menggabungkan atomik & merakit `DASHBOARD.md` + `.ai/memory/search/`.
-- **Fallback *Read-Only*:** Cetak blok JSON berlabel **"DELTA MEMORI SIAP SIMPAN"** + path `.ai/inbox/...`.
+- **3 Mode Tulis Delta:** (a) *Repo-Mounted Shell* (Antigravity/CLI): wajib via `scripts/emit_delta.py` (validasi skema + *dry-run merge*); (b) *Konektor GitHub Read-Write* (ChatGPT/Claude web/mobile): tulis & push langsung `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` (pakai Python Sandbox bila tersedia) lalu CI `merge_delta.py` merge atomik; (c) *Fallback Read-Only*: cetak **"DELTA MEMORI SIAP SIMPAN"** + path.
 - **Sesi Panjang:** Mendekati ~15+ balasan atau mulai berputar, sarankan `HANDOVER` dengan 1 delta `archive` (`summary`, `open_items`, `next_step`).
