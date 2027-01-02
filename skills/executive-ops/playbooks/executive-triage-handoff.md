@@ -30,7 +30,7 @@ Standar bukti minimum:
    - Jika pengguna perlu mengambil keputusan, susun maksimal 3 pertanyaan bernomor dengan opsi berkode (`1A / 1B / 1C`).
 4. **Protokol `HANDOVER` & Delta Memori:**
    - Saat sesi panjang (~15+ balasan) atau ganti perangkat, ringkas status: (a) yang sudah `[CONFIRMED]`/`[VERIFIED]`, (b) item terbuka (*open items*), dan (c) 1 `next_step` paling konkret.
-   - Di lingkungan *executable*, tulis delta arsip melalui `scripts/emit_delta.py` (bukan JSON mentah). Di mobile *read-only*, cetak blok **"DELTA MEMORI SIAP SIMPAN"**.
+   - Di *repo-mounted shell* (Antigravity/CLI), tulis delta arsip melalui `scripts/emit_delta.py`. Via konektor GitHub *read-write* (ChatGPT/Claude web/mobile), tulis & push langsung `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json`. Cetak blok **"DELTA MEMORI SIAP SIMPAN"** hanya jika konektor *read-only*.
 5. **Validasi L3 sebelum Dikirim:**
    - Jalankan `claim_citation_linter.py --mode triage` untuk memastikan jumlah P0 `<= 3` dan tidak ada klaim waktu/angka tanpa bukti.
 
@@ -67,5 +67,5 @@ Standar bukti minimum:
   ```bash
   python3 scripts/emit_delta.py --workspace . --platform antigravity --track <slug> --session S01 --ops-json '[{"target":"archive","action":"append","payload":{"summary":"...","open_items":[],"next_step":"..."}}]'
   ```
-- **Fallback Mobile (*Read-Only*):**
-  Hitung manual jumlah baris P0 (`<= 3`), pastikan ada blok `[Parkir Ide]` bila input bercabang, dan cetak blok **"DELTA MEMORI SIAP SIMPAN"** jika ada keputusan baru yang perlu dicatat ke `.ai/inbox/`.
+- **Konektor GitHub *Read-Write* / *Python Sandbox* & *Fallback Read-Only*:**
+  Jika *Python Sandbox* tersedia, jalankan `claim_citation_linter.py --mode triage` di sandbox; jika tidak, hitung manual jumlah baris P0 (`<= 3`) dan pastikan ada blok `[Parkir Ide]` bila input bercabang. Untuk menyimpan handoff/keputusan, **tulis & push langsung** `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` via konektor GitHub *read-write* (cetak blok **"DELTA MEMORI SIAP SIMPAN"** hanya jika konektor *read-only*).

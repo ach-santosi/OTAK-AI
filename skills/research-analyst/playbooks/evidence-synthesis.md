@@ -53,5 +53,5 @@ Sebuah laporan riset spesialis dinyatakan **PASS** hanya jika:
   python3 scripts/verifiers/evidence_audit.py --workspace <path_repo_proyek> --as-of YYYY-MM-DD
   ```
   Laporkan jumlah fakta `expired`, `weak_sources`, dan `tag_coverage_pct`; buat delta `facts.refresh` bila ada fakta kunci kedaluwarsa.
-- **Fallback Mobile (*Read-Only* ChatGPT/Claude):**
-  - Gunakan web search/baca dokumen primer untuk verifikasi silang, terapkan seluruh 5 butir *Rubric Pass/Fail*, lalu keluarkan blok **"DELTA MEMORI SIAP SIMPAN"** lengkap dengan `source`, `verified_at`, `ttl_days`, `tags`, dan `links`.
+- **Konektor GitHub *Read-Write* (ChatGPT/Claude Web & Mobile) & *Fallback Read-Only*:**
+  - Gunakan web search/baca dokumen primer untuk verifikasi silang, terapkan seluruh 5 butir *Rubric Pass/Fail*, lalu **tulis & push langsung** file delta ke `.ai/inbox/YYYYMMDD-HHMMSS-<platform>-<id>.json` via konektor GitHub *read-write* (lengkapi `source`, `verified_at`, `ttl_days`, `tags`, dan `links`; CI `brain-sync.yml` memvalidasi keras). Cetak blok **"DELTA MEMORI SIAP SIMPAN"** hanya jika konektor disetel *read-only*.
