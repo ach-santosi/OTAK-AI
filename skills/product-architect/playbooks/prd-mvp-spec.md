@@ -63,5 +63,5 @@ Standar bukti minimum:
   python3 scripts/verifiers/claim_citation_linter.py --input <path_prd.md> --mode prd
   ```
   Untuk output terstruktur JSON: tambahkan `--json`.
-- **Fallback Mobile (*Read-Only*):**
-  Jika skrip tidak dapat dijalankan langsung, lakukan audit mandiri pada 4 cek biner sebelum menyerahkan PRD: (1) apakah heading `Goal`, `Done When`, `Out of Scope`, dan `Edge Cases / Fallback` semuanya hadir, (2) apakah ada frasa hype, (3) apakah semua angka punya tag `[VERIFIED]`/`[ESTIMASI]` atau sumber, (4) apakah *happy path* selesai dalam `<= 3` aksi utama.
+- **Konektor GitHub Non-Shell / *Python Sandbox* & *Fallback Read-Only*:**
+  Jika *Python Sandbox* tersedia, ambil source persis `scripts/verifiers/claim_citation_linter.py` dari `ach-santosi/OTAK-AI@<brain_version/SHA>` via konektor GitHub, simpan ke sandbox bersama draf PRD, jalankan `--mode prd`, lalu laporkan **`EXECUTED (L3 @ <ref/SHA>)`**. Jika skrip tidak tersedia/tidak dijalankan, laporkan **`MANUAL REVIEW ([BELUM DIEKSEKUSI AUDITOR])`** dan lakukan audit mandiri pada 4 cek biner: (1) heading `Goal`, `Done When`, `Out of Scope`, dan `Edge Cases / Fallback` hadir, (2) 0 frasa hype, (3) semua angka punya tag `[VERIFIED]`/`[ESTIMASI]` atau sumber, (4) *happy path* selesai dalam `<= 3` aksi utama.

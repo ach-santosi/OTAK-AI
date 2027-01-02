@@ -48,5 +48,6 @@ Sebuah analisis bisnis spesialis dinyatakan **PASS** hanya jika:
     --cac <cac> --monthly-churn-pct <churn> --fixed-monthly-cost <fixed>
   ```
   Sertakan tabel output & verdict (`PASS_CONSERVATIVE` / `CONDITIONAL_BASE_ONLY` / `FAIL_UNIT_ECONOMICS`) secara verbatim.
-- **Fallback Mobile (*Read-Only* ChatGPT/Claude):**
-  - Tulis rumus eksplisit per langkah untuk skenario Konservatif dan Dasar, tandai hasil perhitungan manual sebagai `[ESTIMASI — PERLU VERIFIKASI KALKULATOR L3]`, dan sertakan perintah `unit_economics_calc.py` siap salin.
+- **Konektor GitHub *Read-Write* / *Python Sandbox* (ChatGPT/Claude) & *Fallback Read-Only*:**
+  - Jika *Python Sandbox* tersedia: ambil source persis `scripts/verifiers/unit_economics_calc.py` dari `ach-santosi/OTAK-AI` sesuai commit SHA/`brain_version` via konektor GitHub, simpan ke sandbox, jalankan pada parameter angka, lalu laporkan status **`EXECUTED (L3 @ <ref/SHA>)`** (dilarang mengganti dengan skrip karangan sendiri). Setelah itu tulis & push delta ke `.ai/inbox/` bila konektor berizin `contents: write` (+ bukti commit SHA).
+  - Jika skrip tidak tersedia/tidak dijalankan: laporkan status **`MANUAL REVIEW ([BELUM DIEKSEKUSI AUDITOR])`**, tulis rumus eksplisit per langkah untuk skenario Konservatif dan Dasar sebagai `[ESTIMASI — PERLU VERIFIKASI KALKULATOR L3]`, dan sertakan perintah `unit_economics_calc.py` siap salin.

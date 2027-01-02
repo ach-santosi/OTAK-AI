@@ -17,9 +17,14 @@ from validate_workspace import validate_workspace
 # All user data files (PROFILE.md, LESSONS.md, .ai/config.json, .ai/memory/*,
 # .ai/sessions/archive.md, .ai/inbox/*, tracks/*) are strictly protected.
 WORKFLOW_REL_PATH = ".github/workflows/brain-sync.yml"
+TEMPLATE_SYNC_WORKFLOW_REL_PATH = ".github/workflows/template-sync.yml"
+WORKFLOW_REL_PATHS = (
+    WORKFLOW_REL_PATH,
+    TEMPLATE_SYNC_WORKFLOW_REL_PATH,
+)
 MANAGED_TEMPLATE_FILES = (
     "AGENTS.md",
-    WORKFLOW_REL_PATH,
+    *WORKFLOW_REL_PATHS,
 )
 
 # Fresh-repo top-level entries allowed when running --mode init (SEDANG-01).
@@ -40,8 +45,8 @@ ALLOWED_INIT_TOP_LEVEL = frozenset(
 
 def _render_managed_workflow(template_text: str, brain_repo: str, brain_version: str) -> str:
     updated = re.sub(
-        r"uses:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/rw-memory-sync\.yml@[^\s]+",
-        f"uses: {brain_repo}/.github/workflows/rw-memory-sync.yml@{brain_version}",
+        r"uses:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/(rw-(?:memory|template)-sync\.yml)@[^\s]+",
+        rf"uses: {brain_repo}/.github/workflows/\1@{brain_version}",
         template_text,
     )
     updated = re.sub(
@@ -93,14 +98,14 @@ def sync_workspace(
                     "Use --mode upgrade for existing workspaces."
                 ]
         if dry_run:
-            note = " (skipping .github/workflows/brain-sync.yml)" if skip_workflows else ""
+            note = " (skipping managed .github/workflows/*.yml)" if skip_workflows else ""
             return True, [f"DRY-RUN INIT: would copy {template_dir} -> {target_dir}{note} and customize config."]
 
         target_dir.mkdir(parents=True, exist_ok=True)
         for src in sorted(template_dir.rglob("*")):
             rel = src.relative_to(template_dir)
             rel_posix = rel.as_posix()
-            if skip_workflows and rel_posix == WORKFLOW_REL_PATH:
+            if skip_workflows and rel_posix in WORKFLOW_REL_PATHS:
                 continue
             dst = target_dir / rel
             if src.is_dir():
@@ -122,13 +127,17 @@ def sync_workspace(
             cfg["timezone"] = timezone
         config_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-        # Keep managed workflow & AGENTS.md aligned with chosen brain_repo/brain_version
-        wf_path = target_dir / WORKFLOW_REL_PATH
-        if not skip_workflows and wf_path.is_file():
-            wf_path.write_text(
-                _render_managed_workflow(wf_path.read_text(encoding="utf-8"), cfg["brain_repo"], cfg["brain_version"]),
-                encoding="utf-8",
-            )
+        # Keep managed workflows & AGENTS.md aligned with chosen brain_repo/brain_version
+        if not skip_workflows:
+            for wf_rel in WORKFLOW_REL_PATHS:
+                wf_path = target_dir / wf_rel
+                if wf_path.is_file():
+                    wf_path.write_text(
+                        _render_managed_workflow(
+                            wf_path.read_text(encoding="utf-8"), cfg["brain_repo"], cfg["brain_version"]
+                        ),
+                        encoding="utf-8",
+                    )
         agents_path = target_dir / "AGENTS.md"
         agents_path.write_text(
             _render_managed_agents(agents_path.read_text(encoding="utf-8"), cfg["brain_repo"]),
@@ -140,16 +149,15 @@ def sync_workspace(
             return False, dash_msgs
         val_errors = validate_workspace(target_dir, check_dashboard=True)
         if skip_workflows:
-            val_errors = [
-                e for e in val_errors if e != f"Missing required workspace file: {WORKFLOW_REL_PATH}"
-            ]
+            skip_missing = {f"Missing required workspace file: {wf_rel}" for wf_rel in WORKFLOW_REL_PATHS}
+            val_errors = [e for e in val_errors if e not in skip_missing]
         if val_errors:
             return False, val_errors
         messages.append(f"INITIALIZED: workspace created at {target_dir} (owner={cfg['owner_handle']}).")
         if skip_workflows:
             messages.append(
-                f"NOTICE: Skipped writing {WORKFLOW_REL_PATH} (--skip-workflows). "
-                "Add it manually or re-run with a PAT/App token that has 'workflows: write'."
+                f"NOTICE: Skipped writing {', '.join(WORKFLOW_REL_PATHS)} (--skip-workflows). "
+                "Add them manually or re-run with a PAT/App token that has 'workflows: write'."
             )
         messages.extend(dash_msgs)
         return True, messages
@@ -165,21 +173,21 @@ def sync_workspace(
     eff_ver = brain_version or cfg.get("brain_version", "v1")
 
     planned_updates: list[str] = []
-    skipped_workflow_diff = False
+    skipped_workflows: list[str] = []
     for rel in MANAGED_TEMPLATE_FILES:
         src = template_dir / rel
         if not src.is_file():
             return False, [f"Template missing managed file: {rel}"]
         content = src.read_text(encoding="utf-8")
-        if rel == WORKFLOW_REL_PATH:
+        if rel in WORKFLOW_REL_PATHS:
             content = _render_managed_workflow(content, eff_repo, eff_ver)
         elif rel == "AGENTS.md":
             content = _render_managed_agents(content, eff_repo)
         dst = target_dir / rel
         differs = not dst.is_file() or dst.read_text(encoding="utf-8") != content
         if differs:
-            if skip_workflows and rel == WORKFLOW_REL_PATH:
-                skipped_workflow_diff = True
+            if skip_workflows and rel in WORKFLOW_REL_PATHS:
+                skipped_workflows.append(rel)
                 continue
             planned_updates.append(rel)
             if not dry_run:
@@ -209,9 +217,9 @@ def sync_workspace(
 
     if dry_run:
         msgs = [f"DRY-RUN UPGRADE: would update {planned_updates or ['(no changes)']}."]
-        if skipped_workflow_diff:
+        if skipped_workflows:
             msgs.append(
-                f"NOTICE: {WORKFLOW_REL_PATH} has template updates skipped due to --skip-workflows."
+                f"NOTICE: {', '.join(skipped_workflows)} has template updates skipped due to --skip-workflows."
             )
         return True, msgs
 
@@ -220,16 +228,15 @@ def sync_workspace(
         return False, dash_msgs
     val_errors = validate_workspace(target_dir, check_dashboard=True)
     if skip_workflows:
-        val_errors = [
-            e for e in val_errors if e != f"Missing required workspace file: {WORKFLOW_REL_PATH}"
-        ]
+        skip_missing = {f"Missing required workspace file: {wf_rel}" for wf_rel in WORKFLOW_REL_PATHS}
+        val_errors = [e for e in val_errors if e not in skip_missing]
     if val_errors:
         return False, val_errors
 
     messages.append(f"UPGRADED: updated {planned_updates or ['(already up to date)']} — user data untouched.")
-    if skipped_workflow_diff:
+    if skipped_workflows:
         messages.append(
-            f"NOTICE: {WORKFLOW_REL_PATH} has template updates skipped (--skip-workflows). "
+            f"NOTICE: {', '.join(skipped_workflows)} has template updates skipped (--skip-workflows). "
             "Sync manually from templates/user-workspace or pass a token with 'workflows: write'."
         )
     messages.extend(dash_msgs)

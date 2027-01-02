@@ -46,5 +46,5 @@ Jalankan **Audit 6 Dimensi** berikut secara berurutan:
   python3 -m unittest discover -s tests -p "test_*.py" -v
   ```
   Sertakan ringkasan hasil aktual (commit SHA, jumlah test lulus, status verifier) sebagai bukti audit.
-- **Fallback Mobile (*Read-Only* ChatGPT/Claude):**
-  - Jalankan audit 6 dimensi pada kode/diff/PR yang terbaca melalui `bootstrap/cross-model-audit-prompt.md`, tandai bagian yang belum dapat dieksekusi sebagai `[OWNER-SUPPLIED / BELUM DIEKSEKUSI AUDITOR]`, dan tetapkan syarat pengungkapan transparan bila meloloskan bersyarat.
+- **Konektor GitHub Non-Shell (ChatGPT/Claude Web & Mobile) & *Fallback Read-Only*:**
+  - Jalankan audit 6 dimensi pada kode/diff/PR yang terbaca melalui `bootstrap/cross-model-audit-prompt.md`, tandai bagian yang belum dapat dieksekusi langsung di shell repo sebagai `[OWNER-SUPPLIED / BELUM DIEKSEKUSI AUDITOR]`, dan tetapkan syarat pengungkapan transparan bila meloloskan bersyarat.

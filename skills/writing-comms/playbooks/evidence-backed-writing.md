@@ -61,5 +61,5 @@ Standar bukti minimum:
   python3 scripts/verifiers/claim_citation_linter.py --input <path_doc.md> --mode general
   ```
   Untuk keluaran mesin: tambahkan `--json`.
-- **Fallback Mobile (*Read-Only*):**
-  Lakukan sapuan cepat 3 langkah sebelum mengirim draf: (1) cari semua kata hiperbolis (`revolusioner`, `dijamin`, `pasti`, `100%`) dan hapus, (2) periksa setiap angka/persen/rupiah apakah sudah ada sumber atau tag `[ESTIMASI]`, (3) pastikan ada 1 bagian singkat "Batasan Nyata" pada dokumen rilis atau proposal.
+- **Konektor GitHub Non-Shell / *Python Sandbox* & *Fallback Read-Only*:**
+  Jika *Python Sandbox* tersedia, ambil source persis `scripts/verifiers/claim_citation_linter.py` dari `ach-santosi/OTAK-AI@<brain_version/SHA>` via konektor GitHub, simpan ke sandbox bersama draf dokumen, jalankan `--mode general`, lalu laporkan **`EXECUTED (L3 @ <ref/SHA>)`**. Jika skrip tidak tersedia/tidak dijalankan, laporkan **`MANUAL REVIEW ([BELUM DIEKSEKUSI AUDITOR])`** dan lakukan sapuan cepat 3 langkah: (1) hapus kata hiperbolis (`revolusioner`, `dijamin`, `pasti`, `100%`), (2) periksa setiap angka/persen/rupiah apakah punya sumber atau tag `[ESTIMASI]`, (3) pastikan ada bagian singkat "Batasan Nyata" pada dokumen rilis/proposal.
